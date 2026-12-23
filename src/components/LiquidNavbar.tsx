@@ -64,7 +64,7 @@ const GLOW_MAX_OPACITY = 0.16; // subtle internal illumination matching UIKit
 
 // UIKit-measured spring constants (stiffness = ω²·m, damping = 2ζω·m, mass = 1).
 const TRAVEL_SPRING = { stiffness: 247, damping: 26.7, mass: 1 }; // ω=2π/0.4, ζ=0.85
-const DRAG_FOLLOW_SPRING = { stiffness: 1024, damping: 57.8, mass: 1 }; // ω=32, ζ=0.903
+const DRAG_FOLLOW_SPRING = { stiffness: 576, damping: 37.4, mass: 1 }; // ω=24, ζ=0.78 (snappy + natural speed lag)
 const LIFT_RISE_SPRING = { stiffness: 632, damping: 50.3, mass: 1 }; // ω=2π/0.25, ζ=1.0
 const LIFT_FALL_SPRING = { stiffness: 632, damping: 50.3, mass: 1 }; // ω=2π/0.25, ζ=1.0
 const PLATTER_RETURN_SPRING = { stiffness: 247, damping: 31.4, mass: 1 }; // ω=2π/0.4, ζ=1.0
@@ -72,19 +72,18 @@ const BAR_PRESS_SPRING = { stiffness: 311, damping: 20.9, mass: 1 }; // ω=17.63
 const GLOW_RISE_SPRING = { stiffness: 3948, damping: 125.7, mass: 1 }; // ω=2π/0.1, ζ=1.0
 const GLOW_FALL_SPRING = { stiffness: 158, damping: 25.1, mass: 1 }; // ω=2π/0.5, ζ=1.0
 const STRETCH_SETTLE_SPRING = { stiffness: 210, damping: 14, mass: 1 };
-const DRAG_RELAX_SPRING = { stiffness: 190, damping: 15, mass: 1 };
 
 // Asymmetric liquid deformation (matching UIKit STRETCH_X +0.114 / STRETCH_Y -0.157 ratio)
-// plus continuous velocity-proportional drag stretch (amplified +32% while lifted).
+// plus continuous spring-lag drag deformation proportional to real drag speed.
 const GLIDE_PEAK_X = 0.16;
 const GLIDE_PEAK_Y = 0.19;
 const HOLD_PEAK_X = 0.11;
 const HOLD_PEAK_Y = 0.13;
-const MAX_EDGE_SQUASH_X = 0.12;
-const MAX_EDGE_SQUASH_Y = 0.13;
-const DRAG_MAX_X = 0.22;
-const DRAG_MAX_Y = 0.20;
-const DRAG_STRETCH_VELOCITY_PX = 1650;
+const MAX_EDGE_SQUASH_X = 0.14;
+const MAX_EDGE_SQUASH_Y = 0.16;
+const LAG_HALF_SLOTS = 0.36; // lag (in tab slots) where drag deformation hits 50% of max
+const DRAG_LAG_STRETCH_X = 0.62; // fast whip hits ~1.42x wide
+const DRAG_LAG_SQUASH_Y = 0.42; // fast whip hits ~0.71x tall
 const LEAD_PX = 8;
 
 export interface LiquidTabItem {
@@ -501,9 +500,9 @@ export function LiquidNavbar({
 
   const downX = useSharedValue(0);
   const downY = useSharedValue(0);
-  const lastDragX = useSharedValue(0);
-  const lastDragTime = useSharedValue(0);
-  const dragVelSv = useSharedValue(0);
+  const fingerPos = useSharedValue(selectedIndex);
+  const dragActive = useSharedValue(0);
+  const edgeOvershoot = useSharedValue(0);
   const dragStartPos = useSharedValue(0);
   const dragStartSlot = useSharedValue(0);
   const movedDistance = useSharedValue(0);
@@ -516,11 +515,13 @@ export function LiquidNavbar({
       'worklet';
       downX.value = event.x;
       downY.value = event.y;
-      lastDragX.value = event.x;
-      lastDragTime.value = Date.now();
-      dragVelSv.value = 0;
       dragStartPos.value = dropletPos.value;
       dragStartSlot.value = barWidth.value / tabs.length;
+      fingerPos.value = dropletPos.value;
+      dragActive.value = 1;
+      edgeOvershoot.value = 0;
+      deformX.value = withTiming(0, { duration: 60 });
+      deformY.value = withTiming(0, { duration: 60 });
       movedDistance.value = 0;
       gestureEnded.value = false;
       panOwned.value = false;
@@ -564,57 +565,25 @@ export function LiquidNavbar({
       const rawNext = dragStartPos.value + dx / dragStartSlot.value;
       const maxPos = tabs.length - 1;
       const clamped = Math.max(0, Math.min(maxPos, rawNext));
-      // UIKit-measured follow spring (omega=32, zeta=0.903).
+
+      // Record direction whenever finger moves meaningfully so stop-overshoot
+      // flips sign into a natural vertical landing bulge!
+      const step = clamped - fingerPos.value;
+      if (Math.abs(step) > 0.008) {
+        moveDir.value = step > 0 ? 1 : -1;
+      }
+
+      // Continuous spring-lag physics: fingerPos updates instantaneously while
+      // dropletPos chases it on DRAG_FOLLOW_SPRING. Steady-state lag is strictly
+      // proportional to drag speed (with zero cancelled withSequence timers!).
+      fingerPos.value = clamped;
+      edgeOvershoot.value =
+        rawNext < 0 ? -rawNext : rawNext > maxPos ? rawNext - maxPos : 0;
       dropletPos.value = withSpring(clamped, DRAG_FOLLOW_SPRING);
 
       // During scrubs, touch glow rides the lens center (matches Tabs.java).
       const rNow = dropletRectFor(barWidth.value, barHeight.value, clamped, tabs.length);
       glowX.value = rNow.left + rNow.width / 2;
-
-      // Blend instantaneous dx/dt with RNGH velocityX for crisp speed-driven stretch.
-      const now = Date.now();
-      const dtMs = now - lastDragTime.value;
-      let instVel = dragVelSv.value;
-      if (dtMs >= 4 && dtMs < 200) {
-        instVel = ((event.x - lastDragX.value) / dtMs) * 1000;
-        lastDragX.value = event.x;
-        lastDragTime.value = now;
-      }
-      const rnghVel = Number.isFinite(event.velocityX) ? event.velocityX : instVel;
-      const rawVel = Math.abs(rnghVel) > 40 ? 0.55 * rnghVel + 0.45 * instVel : instVel;
-      const smoothedVel = dragVelSv.value * 0.42 + rawVel * 0.58;
-      dragVelSv.value = smoothedVel;
-
-      if (rawNext < 0 || rawNext > maxPos) {
-        const overshoot = rawNext < 0 ? -rawNext : rawNext - maxPos;
-        const squashX = -Math.min(MAX_EDGE_SQUASH_X, overshoot * 0.18);
-        const bulgeY = Math.min(MAX_EDGE_SQUASH_Y, overshoot * 0.20);
-        deformX.value = withSequence(
-          withTiming(squashX, { duration: 28, easing: Easing.out(Easing.quad) }),
-          withSpring(0, DRAG_RELAX_SPRING),
-        );
-        deformY.value = withSequence(
-          withTiming(bulgeY, { duration: 28, easing: Easing.out(Easing.quad) }),
-          withSpring(0, DRAG_RELAX_SPRING),
-        );
-      } else {
-        const speed = Math.abs(smoothedVel);
-        if (speed > 25) {
-          moveDir.value = smoothedVel >= 0 ? 1 : -1;
-        }
-        const frac = Math.min(1, Math.pow(speed / DRAG_STRETCH_VELOCITY_PX, 0.78));
-        const liftBoost = 1 + 0.32 * lift.value;
-        const targetX = frac * DRAG_MAX_X * liftBoost;
-        const targetY = -frac * DRAG_MAX_Y * liftBoost;
-        deformX.value = withSequence(
-          withTiming(targetX, { duration: 24, easing: Easing.out(Easing.quad) }),
-          withSpring(0, DRAG_RELAX_SPRING),
-        );
-        deformY.value = withSequence(
-          withTiming(targetY, { duration: 24, easing: Easing.out(Easing.quad) }),
-          withSpring(0, DRAG_RELAX_SPRING),
-        );
-      }
     })
     .onEnd((event) => {
       'worklet';
@@ -622,28 +591,48 @@ export function LiquidNavbar({
       draggingSv.value = false;
       releaseLift();
       // Select the tab nearest the FINGER on release (matches TabGlassGesture.java).
-      const fingerPos = dragStartPos.value + (event.x - downX.value) / dragStartSlot.value;
+      const rawFinger = dragStartPos.value + (event.x - downX.value) / dragStartSlot.value;
+      const target =
+        movedDistance.value < 4
+          ? Math.max(0, Math.min(tabs.length - 1, Math.floor(downX.value / dragStartSlot.value)))
+          : Math.round(Math.max(0, Math.min(tabs.length - 1, rawFinger)));
+      fingerPos.value = target;
+      dragActive.value = withSpring(0, STRETCH_SETTLE_SPRING);
+      edgeOvershoot.value = withSpring(0, STRETCH_SETTLE_SPRING);
+      // Skip duplicating tap glide deform if the lens was just actively dragged.
       if (movedDistance.value < 4) {
-        const index = Math.floor(downX.value / dragStartSlot.value);
-        startGlide(Math.max(0, Math.min(tabs.length - 1, index)));
+        startGlide(target);
       } else {
-        startGlide(Math.round(Math.max(0, Math.min(tabs.length - 1, fingerPos))));
+        dropletPos.value = withSpring(target, TRAVEL_SPRING, (finished) => {
+          'worklet';
+          if (finished && target !== activatedSv.value) {
+            activatedSv.value = target;
+            runOnJS(handleSelect)(target);
+          }
+        });
       }
     })
     .onFinalize(() => {
       'worklet';
       draggingSv.value = false;
       releaseLift();
+      dragActive.value = withSpring(0, STRETCH_SETTLE_SPRING);
+      edgeOvershoot.value = withSpring(0, STRETCH_SETTLE_SPRING);
       if (gestureEnded.value || !panOwned.value) return;
+      fingerPos.value = activatedSv.value;
       startGlide(activatedSv.value);
     });
 
   const tap = Gesture.Tap().onEnd((event) => {
     'worklet';
     draggingSv.value = false;
+    dragActive.value = withTiming(0, { duration: 60 });
+    edgeOvershoot.value = withTiming(0, { duration: 60 });
     releaseLift();
     const slot = barWidth.value / tabs.length;
-    startGlide(Math.floor(event.x / slot));
+    const target = Math.max(0, Math.min(tabs.length - 1, Math.floor(event.x / slot)));
+    fingerPos.value = target;
+    startGlide(target);
   });
 
   const gestures = Gesture.Exclusive(pan, tap);
@@ -685,19 +674,36 @@ export function LiquidNavbar({
     dropletRectFor(barWidth.value, barHeight.value, dropletPos.value, tabs.length),
   );
 
-  // Compute additive +16dp expansion (+8dp every side) + jelly deformation once.
+  // Compute additive +16dp expansion (+8dp every side) + continuous spring-lag
+  // drag deformation + momentum stop bulge + edge wall compression.
   const lensTransform = useDerivedValue(() => {
     'worklet';
     const rect = dropletRect.value;
     const dx = deformX.value;
     const dy = deformY.value;
+
+    // Signed spring lag along travel direction:
+    //   > 0 while dragging/accelerating -> stretches wide (+X), squashes flat (-Y).
+    //   < 0 when spring overshoots a sudden stop -> compresses (-X), bulges tall (+Y).
+    const signedLag = (fingerPos.value - dropletPos.value) * moveDir.value * dragActive.value;
+    const mag = Math.abs(signedLag);
+    const norm = mag / (mag + LAG_HALF_SLOTS);
+    const dirSign = signedLag >= 0 ? 1 : -1;
+    const dragSX = dirSign * norm * DRAG_LAG_STRETCH_X;
+    const dragSY = -dirSign * norm * DRAG_LAG_SQUASH_Y;
+
+    // Soft meniscus wall compression when pulling past bar ends.
+    const over = edgeOvershoot.value;
+    const edgeSX = -Math.min(MAX_EDGE_SQUASH_X, over * 0.22);
+    const edgeSY = Math.min(MAX_EDGE_SQUASH_Y, over * 0.24);
+
     const liftAdd = LIFT_ADD_DP * lift.value;
     const addSx = (rect.width + liftAdd) / rect.width;
     const addSy = (rect.height + liftAdd) / rect.height;
-    const scaleX = Math.max(0.7, addSx * (1 + dx + holdDeformX.value));
-    const scaleY = Math.max(0.7, addSy * (1 + dy + holdDeformY.value));
+    const scaleX = Math.max(0.62, addSx * (1 + dx + holdDeformX.value + dragSX + edgeSX));
+    const scaleY = Math.max(0.55, addSy * (1 + dy + holdDeformY.value + dragSY + edgeSY));
     const leadX = dx > 0 ? moveDir.value * (dx / GLIDE_PEAK_X) * LEAD_PX : 0;
-    return { rect, scaleX, scaleY, leadX };
+    return { rect, scaleX, scaleY, leadX, dragSX, dragSY, edgeSX, edgeSY };
   });
 
   const dropletFrameStyle = useAnimatedStyle(() => {
@@ -736,10 +742,9 @@ export function LiquidNavbar({
   });
 
   const restingPlatterStyle = useAnimatedStyle(() => {
-    const rect = dropletRect.value;
+    const { rect, leadX, dragSX, dragSY, edgeSX, edgeSY } = lensTransform.value;
     const dx = deformX.value;
     const dy = deformY.value;
-    const leadX = dx > 0 ? moveDir.value * (dx / GLIDE_PEAK_X) * LEAD_PX : 0;
     return {
       width: rect.width,
       height: rect.height,
@@ -748,8 +753,8 @@ export function LiquidNavbar({
       transform: [
         { translateX: rect.left + leadX },
         { translateY: rect.top },
-        { scaleX: Math.max(0.7, 1 + dx) },
-        { scaleY: Math.max(0.7, 1 + dy) },
+        { scaleX: Math.max(0.62, 1 + dx + dragSX + edgeSX) },
+        { scaleY: Math.max(0.55, 1 + dy + dragSY + edgeSY) },
       ],
     };
   });
