@@ -524,12 +524,83 @@ half4 main(float2 position) {
     float radius = halfSize.y;
     float d = sdCapsule(local, halfSize, radius);
     float coverage = 1.0 - smoothstep(-0.5, 0.5, d);
-    if (coverage <= 0.0) return half4(0.0);
 
     // Analytic outward capsule normal.
     float2 capQ = float2(max(abs(local.x) - halfSize.x + radius, 0.0), local.y);
     float distC = length(capQ);
     float2 n2 = float2(capQ.x * sign(local.x), capQ.y) / max(distC, 0.001);
+
+    // Detect dark vs light mode from tintColor luminance.
+    half tintLum = dot(tintColor, half3(0.2126, 0.7152, 0.0722));
+    half lightMode = clamp((tintLum - 0.3) * 2.5, 0.0, 1.0);
+
+    // Droplet (lifted/held iOS 27 _UILiquidLensView): exact GlassLensBlend
+    // optics — circular-bevel outward displacement (h=11.2dp, max 30dp), outer
+    // lower soft shadow in the OUTSET band, adaptive legibility floor (prevents
+    // white-on-white in dark mode and black-on-black in light mode), rounded-end
+    // shade (0.05 across 8dp), 0.5dp dark inner ring (0.30), vertical-biased
+    // rim highlight (22/255 + 40/255*|ny|), and subtle interior brightening.
+    if (isDroplet > 0.5) {
+        float depthDp = max(-d, 0.0) / max(density, 0.5);
+        float outDp = max(d, 0.0) / max(density, 0.5);
+        if (d >= 0.0) {
+            // Soft outer shadow below the lifted lens (peaks 4dp outside rim).
+            if (n2.y > 0.0 && outDp < 12.0 && heldAmt > 0.01) {
+                float tSh = (outDp - 4.0) / 4.0;
+                float shA = 0.11 * n2.y * exp(-(tSh * tSh)) * heldAmt;
+                return half4(0.0, 0.0, 0.0, shA);
+            }
+            return half4(0.0);
+        }
+
+        // Exact circular-bevel outward displacement (h = 11.2dp, cap = 30dp).
+        float bevelH = 11.2;
+        float bevelShift = 0.0;
+        if (depthDp < bevelH) {
+            float tb = (bevelH - depthDp) / bevelH;
+            bevelShift = min((bevelH - depthDp) / sqrt(max(0.0001, 1.0 - tb * tb)), 30.0);
+        }
+        float bendGateD = glowStrength <= 0.0 ? 0.0 : 1.0;
+        float2 dropUv = clamp(
+            position + n2 * (bevelShift * density * 0.32 * bendGateD),
+            float2(0.0),
+            resolution - 1.0
+        );
+        half3 dropTr = backdrop.eval(dropUv).rgb;
+        half dropLum = dot(dropTr, half3(0.2126, 0.7152, 0.0722));
+        half3 dropVib = clamp(mix(half3(dropLum), dropTr, 1.18), 0.0, 1.0);
+
+        // Adaptive contrast floor so glyphs always read cleanly across all 8 environments.
+        half3 darkBase = mix(dropVib, tintColor, 0.28);
+        half3 lightBase = mix(dropVib, half3(1.0), 0.42);
+        half3 dropSurf = mix(darkBase, lightBase, lightMode);
+
+        // Rounded-end shade: END_SHADE = 0.05 across 8dp weighted by |n2.x|.
+        float endBand = 1.0 - smoothstep(5.6, 8.0, depthDp);
+        float endShade = 1.0 - 0.05 * abs(n2.x) * endBand;
+
+        // Interior brightening (+10/255 dark, +4/255 light).
+        half brightLift = mix(10.0 / 255.0, 4.0 / 255.0, lightMode);
+        half3 dropCol = dropSurf * endShade + half3(brightLift);
+
+        // Vertical-biased inner rim highlight right inside the dark ring.
+        float pastRing = depthDp - 0.5;
+        if (pastRing >= 0.0) {
+            float rimLight = ((22.0 / 255.0) + (40.0 / 255.0) * abs(n2.y)) * exp(-pastRing / 0.6);
+            dropCol += half3(rimLight);
+        }
+
+        // Crisp dark inner outline ring (OUTLINE = 0.30, 0.5dp wide).
+        float ringHalf = 0.65;
+        float ring = 1.0 - abs(depthDp - ringHalf) / ringHalf;
+        if (ring > 0.0) {
+            dropCol *= 1.0 - 0.30 * min(ring, 1.0);
+        }
+
+        return half4(clamp(dropCol, 0.0, 1.0) * coverage, coverage);
+    }
+
+    if (coverage <= 0.0) return half4(0.0);
 
     // Wide lens refraction band + soft mirror band near the rim.
     float lensW = max(28.0, radius * 1.4);
@@ -562,41 +633,11 @@ half4 main(float2 position) {
     half3 refracted = backdrop.eval(uv).rgb;
     half3 baseSample = backdrop.eval(clampedBase).rgb;
 
-    // Detect dark vs light mode from tintColor luminance.
-    half tintLum = dot(tintColor, half3(0.2126, 0.7152, 0.0722));
-    half lightMode = clamp((tintLum - 0.3) * 2.5, 0.0, 1.0);
-
     float depth = max(-d, 0.0) / max(density, 0.5);
     float2 tlDir = float2(-0.7508, -0.6605);
     float2 brDir = float2(0.7508, 0.6605);
     float rimTL = clamp(dot(n2, tlDir), 0.0, 1.0);
     float rimBR = clamp(dot(n2, brDir), 0.0, 1.0);
-
-    // Droplet (held/dragged): crystal-clear water-droplet meniscus — neutral
-    // whisper-thin white Fresnel edge, subtle inner dark refraction crease +
-    // rounded-end shade (GlassLensBlend-inspired), soft top specular lip, and
-    // luminous lift in light mode so dark icons stay legible over dark scenes.
-    if (isDroplet > 0.5) {
-        half3 dropTr = mix(baseSample, refracted, bend);
-        half dropLum = dot(dropTr, half3(0.2126, 0.7152, 0.0722));
-        half3 dropVib = clamp(mix(half3(dropLum), dropTr, 1.18), 0.0, 1.0);
-        half dropWhite = mix(0.06, 0.40, lightMode);
-        half3 dropSurf = mix(dropVib, half3(1.0), dropWhite);
-
-        float diagD = 0.24 + 0.76 * max(
-            pow(max(rimTL, 0.0001), 1.6),
-            pow(max(rimBR, 0.0001), 2.0) * 0.82
-        );
-        float cDist = (depth - 2.2) / 1.4;
-        float crease = exp(-(cDist * cDist)) * mix(0.14, 0.11, lightMode);
-        float endShade = exp(-depth / 8.0) * abs(n2.x) * 0.05;
-        float hDistD = depth / 0.65;
-        float hairD = exp(-(hDistD * hDistD));
-        float softLip = exp(-depth * 0.35) * max(-n2.y, rimBR * 0.5);
-        half3 dropColor = dropSurf - half3(crease + endShade)
-            + half3(softLip * 0.10 + hairD * diagD * mix(0.58, 0.44, lightMode));
-        return half4(clamp(dropColor, 0.0, 1.0) * coverage, coverage);
-    }
 
     // Outer bar: frosted-clear iOS 26/27 Liquid Glass with vibrancy, continuous
     // hairline Fresnel rim, dual-corner specular lips, and subtle scene caustic.

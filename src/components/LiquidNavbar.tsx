@@ -2,37 +2,38 @@
  * Liquid Glass floating pill navbar (Android API 33+ native AGSL shader via
  * `liquid-glass-refraction`, with `expo-blur` fallback below API 33).
  *
- * Architecture:
- * - Bar glass (`GlassView` mode="bar") and droplet (`GlassView` mode="droplet")
- *   sit inside plain animated host wrappers enlarged by OUTSET (24dp each side)
- *   so the native view is sized by Yoga layout and never receives animated
- *   width/height props directly.
- * - Single IconRow sits fixed above the droplet (zIndex 3 vs 2). Icons never
- *   raise, never scale, and are never duplicated in the back capture; active
- *   state fades smoothly on the UI thread by proximity to `dropletPos`.
- * - Gestures use `Gesture.Exclusive(pan, tap)`: relative dragging with UIKit-
- *   measured follow spring (`omega = 32, zeta = 0.903`) and 150ms hold gate
- *   (HOLD_SCALE 1.4 with matching elastic X/Y squish-and-stretch pop + whole-bar
- *   press growth), and tap gliding on the measured UIKit selection spring
- *   (`omega = 2*pi/0.4, zeta = 0.85`) with asymmetric stretch/squash & lead.
- * - Edge light renders a continuous hairline Fresnel perimeter (crisp dark
- *   outline in light mode) plus corner-anchored radial specular highlights.
+ * Implements the exact measured iOS 26/27 `UITabBarController` lifted-lens
+ * (`_UILiquidLensView`) architecture documented in our case study:
+ * - Additive `+16dp` lift expansion (`+8dp` every side) instead of uniform
+ *   scaling, driven immediately on touch-down by the UIKit critically damped
+ *   `0.25s` spring (`stiffness: 632, damping: 50.3`).
+ * - Independent `platterOpacity`: `1 - lift` on rise, critically damped `0.40s`
+ *   spring return on release.
+ * - Whole-bar press growth (`+14.58dp` width on `ω=17.63, ζ=0.593`) plus
+ *   measured `+11/255` press brightening.
+ * - `93dp` radial white touch glow rising in `0.1s`, following the lens on
+ *   drag, and expanding `3×` over `0.5s` on release.
+ * - Dual complementary tab content layers: unselected `1.0×` glyphs outside
+ *   the lens, and active glyphs magnified to `1.16×` about each tab center
+ *   clipped strictly inside the lifted lens capsule (counter-transformed so
+ *   jelly squash never distorts typography/icons). Plain static `Icon`/`Text`
+ *   layers prevent phosphor-react-native + Reanimated 4 white-icon bugs.
+ * - Velocity-proportional drag squash & stretch on top of the lifted lens.
  */
 
-import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { Platform, StyleSheet, useWindowDimensions, View } from 'react-native';
 import Animated, {
   Easing,
-  runOnJS,
-  runOnUI,
   useAnimatedReaction,
   useAnimatedStyle,
   useDerivedValue,
   useSharedValue,
-  withDelay,
   withSequence,
   withSpring,
   withTiming,
+  runOnJS,
+  runOnUI,
   type SharedValue,
 } from 'react-native-reanimated';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
@@ -48,29 +49,37 @@ const HAS_REFRACTION =
 const DARK_TINT_MIX = 0.10;
 const OUTSET = 24;
 const DROPLET_INSET = 4;
-const HOLD_SCALE = 1.4;
-const BAR_PRESS_SCALE = 1.028;
 const HOVER_THRESHOLD = 0.28;
 const ICON_DP = 26;
 const LABEL_DP = 14;
 const LABEL_GAP = 2;
 
-// UIKit-measured iOS 27 spring constants (Codename One TabGlassMotion / TabGlassGesture):
-// stiffness = omega^2 * mass, damping = 2 * zeta * omega * mass (mass = 1).
-const TRAVEL_SPRING = { stiffness: 247, damping: 26.7, mass: 1 }; // omega=2pi/0.4, zeta=0.85
-const DRAG_FOLLOW_SPRING = { stiffness: 1024, damping: 57.8, mass: 1 }; // omega=32, zeta=0.903
-const LIFT_EXPAND_SPRING = { stiffness: 504, damping: 30.5, mass: 1 }; // omega=2pi/0.28, zeta=0.68
-const LIFT_FALL_SPRING = { stiffness: 460, damping: 33, mass: 1 };
-const BAR_PRESS_SPRING = { stiffness: 311, damping: 20.9, mass: 1 }; // omega=17.63, zeta=0.593
+// Exact measured iOS 27 `_UILiquidLensView` geometry constants (Codename One + liquid_glass_widgets).
+const LIFT_ADD_DP = 16; // +8dp on every edge (additive, NOT uniform scale)
+const CONTENT_MAGNIFICATION = 0.16; // 1.16x active content inside lifted lens
+const BAR_PRESS_GROW_DP = 14.58; // whole-bar width growth while pressed
+const BAR_PRESS_BRIGHTEN = 11 / 255; // +11 levels luminance lift while lifted
+const GLOW_DIAMETER_DP = 93; // radial white touch glow diameter
+const GLOW_MAX_OPACITY = 0.16; // subtle internal illumination matching UIKit
+
+// UIKit-measured spring constants (stiffness = ω²·m, damping = 2ζω·m, mass = 1).
+const TRAVEL_SPRING = { stiffness: 247, damping: 26.7, mass: 1 }; // ω=2π/0.4, ζ=0.85
+const DRAG_FOLLOW_SPRING = { stiffness: 1024, damping: 57.8, mass: 1 }; // ω=32, ζ=0.903
+const LIFT_RISE_SPRING = { stiffness: 632, damping: 50.3, mass: 1 }; // ω=2π/0.25, ζ=1.0
+const LIFT_FALL_SPRING = { stiffness: 632, damping: 50.3, mass: 1 }; // ω=2π/0.25, ζ=1.0
+const PLATTER_RETURN_SPRING = { stiffness: 247, damping: 31.4, mass: 1 }; // ω=2π/0.4, ζ=1.0
+const BAR_PRESS_SPRING = { stiffness: 311, damping: 20.9, mass: 1 }; // ω=17.63, ζ=0.593
+const GLOW_RISE_SPRING = { stiffness: 3948, damping: 125.7, mass: 1 }; // ω=2π/0.1, ζ=1.0
+const GLOW_FALL_SPRING = { stiffness: 158, damping: 25.1, mass: 1 }; // ω=2π/0.5, ζ=1.0
 const STRETCH_SETTLE_SPRING = { stiffness: 210, damping: 14, mass: 1 };
 const DRAG_RELAX_SPRING = { stiffness: 190, damping: 15, mass: 1 };
 
-// Measured iOS 27 asymmetric ratio (STRETCH_X +0.114 / STRETCH_Y -0.157 ≈ 1 : -1.38),
-// scaled modestly for crisp, unmistakable water-droplet squish & stretch on device.
+// Asymmetric liquid deformation (matching UIKit STRETCH_X +0.114 / STRETCH_Y -0.157 ratio)
+// plus continuous velocity-proportional drag stretch (amplified +32% while lifted).
 const GLIDE_PEAK_X = 0.16;
 const GLIDE_PEAK_Y = 0.19;
-const HOLD_PEAK_X = 0.14;
-const HOLD_PEAK_Y = 0.16;
+const HOLD_PEAK_X = 0.11;
+const HOLD_PEAK_Y = 0.13;
 const MAX_EDGE_SQUASH_X = 0.12;
 const MAX_EDGE_SQUASH_Y = 0.13;
 const DRAG_MAX_X = 0.22;
@@ -90,7 +99,7 @@ export interface LiquidNavbarProps {
   onSelect: (index: number) => void;
   /** 1 = labels shown, 0 = labels collapsed. Driven by scroll handler. */
   labelFraction: SharedValue<number>;
-  /** 0 = droplet resting, 1 = droplet held (enlarged & clear). */
+  /** 0 = droplet resting, 1 = droplet lifted. */
   lift: SharedValue<number>;
   settings: NavbarSettings;
   /** Dominant hex accent color of the scene behind the glass (e.g. "#A855F7"). */
@@ -117,22 +126,20 @@ function tintTowardWhite(hex: string | undefined, whiteMix: number): string {
 }
 
 /**
- * Continuous hairline Fresnel rim + dual opposite-corner radial specular
- * highlights (top-left & bottom-right). Uses React `useId()` so sibling SVGs
- * (bar and droplet) never share colliding gradient IDs.
+ * Continuous hairline perimeter + dual opposite-corner radial specular
+ * highlights (top-left & bottom-right). Dark mode uses a subtle Fresnel rim;
+ * light mode uses a whisper dark outline so the capsule pops off white pages.
  */
 function EdgeLight({
   intensity,
   aspect,
   accentHex,
   dark = true,
-  isDroplet = false,
 }: {
   intensity: number;
   aspect: number;
   accentHex?: string;
   dark?: boolean;
-  isDroplet?: boolean;
 }): React.JSX.Element {
   const rawId = useId();
   const safeId = rawId.replace(/[^a-zA-Z0-9_-]/g, '');
@@ -141,15 +148,12 @@ function EdgeLight({
 
   const safeAspect = Number.isFinite(aspect) && aspect > 0.2 ? aspect : 1;
   const vbW = Math.max(100, Math.round(safeAspect * 100));
-  // 45-degree corner point on the capsule end-cap (radius 49 inside 100px height).
   const cx = Math.min(0.49, 14.36 / Math.max(1, vbW - 2));
   const cy = 14.36 / 98;
   const rimTint = tintTowardWhite(accentHex, 0.72);
-  const baseStroke = dark || isDroplet ? rimTint : 'rgba(0,0,0,1)';
-  const baseOpacity = dark
-    ? (isDroplet ? 0.20 : 0.24) * intensity
-    : (isDroplet ? 0.14 : 0.11);
-  const specOpacity = dark ? intensity : (isDroplet ? intensity * 0.65 : intensity * 0.55);
+  const baseStroke = dark ? rimTint : 'rgba(0,0,0,1)';
+  const baseOpacity = dark ? 0.24 * intensity : 0.11;
+  const specOpacity = dark ? intensity : intensity * 0.55;
 
   return (
     <Svg style={StyleSheet.absoluteFill} viewBox={`0 0 ${vbW} 100`} preserveAspectRatio="none">
@@ -165,7 +169,6 @@ function EdgeLight({
           <Stop offset="100%" stopColor={rimTint} stopOpacity={0} />
         </RadialGradient>
       </Defs>
-      {/* Continuous subtle perimeter: Fresnel rim in dark mode, whisper dark hairline in light mode. */}
       <Rect
         x={0.75}
         y={0.75}
@@ -207,39 +210,30 @@ function EdgeLight({
 }
 
 /**
- * Mirrors the droplet's live aspect ratio into React state (rounded to 0.01)
- * because react-native-svg parses `viewBox` on the JS thread.
+ * 93dp soft white radial touch glow (measured iOS 27 `TabGlassMotion` glow layer).
+ * Rises in 0.1s on touch-down, rides the finger/lens, and expands 3× on release.
  */
-function DropletEdgeLight({
-  aspectSv,
-  intensity,
-  accentHex,
-  dark,
-  initialAspect,
-}: {
-  aspectSv: SharedValue<number>;
-  intensity: number;
-  accentHex?: string;
-  dark: boolean;
-  initialAspect: number;
-}): React.JSX.Element {
-  const [aspect, setAspect] = useState(initialAspect);
-  useAnimatedReaction(
-    () => Math.round(aspectSv.value * 100) / 100,
-    (rounded, prev) => {
-      if (prev === null || rounded !== prev) {
-        runOnJS(setAspect)(rounded);
-      }
-    },
-    [aspectSv],
+function TouchGlow(): React.JSX.Element {
+  const rawId = useId();
+  const safeId = rawId.replace(/[^a-zA-Z0-9_-]/g, '');
+  const id = `liquid-touch-glow-${safeId}`;
+  return (
+    <Svg width={GLOW_DIAMETER_DP} height={GLOW_DIAMETER_DP} viewBox="0 0 100 100">
+      <Defs>
+        <RadialGradient id={id} cx="50%" cy="50%" r="50%">
+          <Stop offset="0%" stopColor="#FFFFFF" stopOpacity={1} />
+          <Stop offset="45%" stopColor="#FFFFFF" stopOpacity={0.42} />
+          <Stop offset="100%" stopColor="#FFFFFF" stopOpacity={0} />
+        </RadialGradient>
+      </Defs>
+      <Rect x={0} y={0} width={100} height={100} fill={`url(#${id})`} />
+    </Svg>
   );
-  return <EdgeLight intensity={intensity} aspect={aspect} accentHex={accentHex} dark={dark} isDroplet />;
 }
 
 /**
  * Computes the resting droplet capsule rect: bar inset 4dp on all sides,
- * intersected with the tab slot inset 4dp on both sides so every tab (end
- * tabs included) shares an exact center with its droplet.
+ * intersected with the tab slot inset 4dp on both sides.
  */
 function dropletRectFor(
   barW: number,
@@ -257,38 +251,44 @@ function dropletRectFor(
   return { left, width: Math.max(height, right - left), height, top: DROPLET_INSET };
 }
 
-function TabContent({
+/**
+ * Shared tab glyph + label cell rendered as plain static SVG/Text so colors
+ * flip cleanly between Dark and Light mode on Android New Arch.
+ * - `selected = false`: unselected copy outside the lens (`1.0×`, fades out
+ *   under the lens capsule to prevent double-text ghosting).
+ * - `selected = true`: active copy clipped strictly inside the lens capsule,
+ *   magnified smoothly to `1.16×` about its own center on lift!
+ */
+function TabCell({
   tab,
   index,
+  selected,
+  color,
   dropletPos,
   labelFraction,
-  iconActive,
-  iconInactive,
+  lift,
 }: {
   tab: LiquidTabItem;
   index: number;
+  selected: boolean;
+  color: string;
   dropletPos: SharedValue<number>;
   labelFraction: SharedValue<number>;
-  iconActive: string;
-  iconInactive: string;
+  lift: SharedValue<number>;
 }): React.JSX.Element {
   const Icon = tab.icon;
 
-  const prox = useDerivedValue(() => {
-    'worklet';
+  const cellStyle = useAnimatedStyle(() => {
+    if (selected) {
+      // Exact UIKit CONTENT_MAGNIFICATION = 0.16 (1.16x at full lift) about tab center.
+      const s = 1 + CONTENT_MAGNIFICATION * lift.value;
+      return { transform: [{ scale: s }] };
+    }
+    // Hide the unselected copy cleanly beneath the lens capsule to prevent ghosts.
     const d = Math.abs(dropletPos.value - index);
-    return d >= 1 ? 0 : 1 - d;
+    const prox = d >= 1 ? 0 : 1 - d;
+    return { opacity: Math.max(0, 1 - prox * 1.9) };
   });
-
-  // Crossfade two plain static icon/label layers on the GPU UI thread.
-  // Avoids phosphor-react-native + Reanimated 4 animatedProps ignoring color
-  // changes on `<G fill>` (which left icons stuck white in light mode).
-  const activeOpacityStyle = useAnimatedStyle(() => ({
-    opacity: prox.value,
-  }));
-  const inactiveOpacityStyle = useAnimatedStyle(() => ({
-    opacity: 1 - prox.value,
-  }));
 
   const labelStyle = useAnimatedStyle(() => ({
     height: LABEL_DP * labelFraction.value,
@@ -297,55 +297,45 @@ function TabContent({
   }));
 
   return (
-    <>
+    <Animated.View style={[styles.tabSlot, cellStyle]}>
       <View style={styles.iconBox}>
-        <Animated.View style={[StyleSheet.absoluteFill, inactiveOpacityStyle]}>
-          <Icon size={ICON_DP} color={iconInactive} weight="regular" />
-        </Animated.View>
-        <Animated.View style={[StyleSheet.absoluteFill, activeOpacityStyle]}>
-          <Icon size={ICON_DP} color={iconActive} weight="regular" />
-        </Animated.View>
+        <Icon size={ICON_DP} color={color} weight="regular" />
       </View>
       <Animated.View style={[styles.labelWrap, labelStyle]}>
-        <Animated.Text style={[styles.label, { color: iconInactive }, inactiveOpacityStyle]}>
-          {tab.label}
-        </Animated.Text>
-        <Animated.Text
-          style={[styles.label, styles.labelOverlay, { color: iconActive }, activeOpacityStyle]}
-        >
-          {tab.label}
-        </Animated.Text>
+        <Animated.Text style={[styles.label, { color }]}>{tab.label}</Animated.Text>
       </Animated.View>
-    </>
+    </Animated.View>
   );
 }
 
-function IconRow({
+function IconLayer({
   tabs,
+  selected,
+  color,
   dropletPos,
   labelFraction,
-  iconActive,
-  iconInactive,
+  lift,
 }: {
   tabs: LiquidTabItem[];
+  selected: boolean;
+  color: string;
   dropletPos: SharedValue<number>;
   labelFraction: SharedValue<number>;
-  iconActive: string;
-  iconInactive: string;
+  lift: SharedValue<number>;
 }): React.JSX.Element {
   return (
     <>
       {tabs.map((tab, index) => (
-        <View key={tab.key} style={styles.tabSlot}>
-          <TabContent
-            tab={tab}
-            index={index}
-            dropletPos={dropletPos}
-            labelFraction={labelFraction}
-            iconActive={iconActive}
-            iconInactive={iconInactive}
-          />
-        </View>
+        <TabCell
+          key={tab.key}
+          tab={tab}
+          index={index}
+          selected={selected}
+          color={color}
+          dropletPos={dropletPos}
+          labelFraction={labelFraction}
+          lift={lift}
+        />
       ))}
     </>
   );
@@ -375,17 +365,20 @@ export function LiquidNavbar({
   const hoveredIndex = useSharedValue(selectedIndex);
   const activatedSv = useSharedValue(selectedIndex);
   const draggingSv = useSharedValue(false);
-  // Elastic asymmetric deformation (matching UIKit STRETCH_X / STRETCH_Y ratio):
-  // Separate travel/drag and hold-expand channels so cancelling a tap lift never
-  // clobbers a tab glide's squish-and-stretch pulse.
+
+  // Independent UIKit motion channels.
+  const platterOpacity = useSharedValue(1);
+  const barPress = useSharedValue(0);
+  const glowX = useSharedValue(0);
+  const glowAlpha = useSharedValue(0);
+  const glowExpand = useSharedValue(0);
   const deformX = useSharedValue(0);
   const deformY = useSharedValue(0);
   const holdDeformX = useSharedValue(0);
   const holdDeformY = useSharedValue(0);
-  const barPress = useSharedValue(0);
   const moveDir = useSharedValue(1);
 
-  const lastActivatedRef = useRef(selectedIndex);
+  const lastActivatedRef = React.useRef(selectedIndex);
   const handleSelect = useCallback(
     (index: number) => {
       lastActivatedRef.current = index;
@@ -442,7 +435,7 @@ export function LiquidNavbar({
       const absDist = Math.abs(dist);
       if (absDist > 0.05) {
         moveDir.value = dist >= 0 ? 1 : -1;
-        // Measured UIKit curve scales cleanly from 1-tab hops (~0.78x) to multi-tab jumps (1.0x).
+        // Measured UIKit curve scales cleanly from 1-tab hops to multi-tab jumps.
         const amp = Math.min(1, 0.56 + absDist * 0.22);
         const peakX = amp * GLIDE_PEAK_X;
         const peakY = amp * GLIDE_PEAK_Y;
@@ -476,24 +469,28 @@ export function LiquidNavbar({
   const releaseLift = useCallback(() => {
     'worklet';
     barPress.value = withSpring(0, BAR_PRESS_SPRING);
+    lift.value = withSpring(0, LIFT_FALL_SPRING);
+    // Real iOS platter returns slower than lift falls (0.40s critically damped).
+    platterOpacity.value = withSpring(1, PLATTER_RETURN_SPRING);
+    // Touch glow expands 3x as it fades over 0.50s.
+    glowAlpha.value = withSpring(0, GLOW_FALL_SPRING);
+    glowExpand.value = withSpring(1, GLOW_FALL_SPRING);
     if (lift.value > 0.15) {
-      // Same buoyant water settle on release from a held/expanded lens.
       holdDeformX.value = withSequence(
-        withTiming(-0.06, { duration: 95, easing: Easing.out(Easing.cubic) }),
-        withTiming(0.025, { duration: 140, easing: Easing.inOut(Easing.sin) }),
+        withTiming(-0.055, { duration: 95, easing: Easing.out(Easing.cubic) }),
+        withTiming(0.022, { duration: 140, easing: Easing.inOut(Easing.sin) }),
         withSpring(0, STRETCH_SETTLE_SPRING),
       );
       holdDeformY.value = withSequence(
-        withTiming(0.07, { duration: 95, easing: Easing.out(Easing.cubic) }),
-        withTiming(-0.028, { duration: 140, easing: Easing.inOut(Easing.sin) }),
+        withTiming(0.065, { duration: 95, easing: Easing.out(Easing.cubic) }),
+        withTiming(-0.025, { duration: 140, easing: Easing.inOut(Easing.sin) }),
         withSpring(0, STRETCH_SETTLE_SPRING),
       );
     } else {
       holdDeformX.value = withTiming(0, { duration: 90 });
       holdDeformY.value = withTiming(0, { duration: 90 });
     }
-    lift.value = withSpring(0, LIFT_FALL_SPRING);
-  }, [barPress, holdDeformX, holdDeformY, lift]);
+  }, [barPress, lift, platterOpacity, glowAlpha, glowExpand, holdDeformX, holdDeformY]);
 
   // Guard against echoing our own activation back into a restarted glide.
   useEffect(() => {
@@ -528,26 +525,27 @@ export function LiquidNavbar({
       gestureEnded.value = false;
       panOwned.value = false;
       draggingSv.value = true;
+
+      // Exact iOS immediate press-to-lift (0ms delay): lens rises on 0.25s spring,
+      // platter clears, bar grows +14.58dp and brightens +11/255, touch glow blooms.
       barPress.value = withSpring(1, BAR_PRESS_SPRING);
-      lift.value = withDelay(150, withSpring(1, LIFT_EXPAND_SPRING));
-      // Matching elastic liquid wave when holding to expand the droplet.
-      holdDeformX.value = withDelay(
-        150,
-        withSequence(
-          withTiming(HOLD_PEAK_X, { duration: 115, easing: Easing.out(Easing.cubic) }),
-          withTiming(-HOLD_PEAK_X * 0.34, { duration: 195, easing: Easing.inOut(Easing.sin) }),
-          withTiming(HOLD_PEAK_X * 0.12, { duration: 150, easing: Easing.inOut(Easing.sin) }),
-          withSpring(0, STRETCH_SETTLE_SPRING),
-        ),
+      lift.value = withSpring(1, LIFT_RISE_SPRING);
+      platterOpacity.value = withSpring(0, LIFT_RISE_SPRING);
+      glowX.value = event.x;
+      glowExpand.value = 0;
+      glowAlpha.value = withSpring(1, GLOW_RISE_SPRING);
+
+      holdDeformX.value = withSequence(
+        withTiming(HOLD_PEAK_X, { duration: 110, easing: Easing.out(Easing.cubic) }),
+        withTiming(-HOLD_PEAK_X * 0.34, { duration: 185, easing: Easing.inOut(Easing.sin) }),
+        withTiming(HOLD_PEAK_X * 0.12, { duration: 145, easing: Easing.inOut(Easing.sin) }),
+        withSpring(0, STRETCH_SETTLE_SPRING),
       );
-      holdDeformY.value = withDelay(
-        150,
-        withSequence(
-          withTiming(-HOLD_PEAK_Y, { duration: 115, easing: Easing.out(Easing.cubic) }),
-          withTiming(HOLD_PEAK_Y * 0.36, { duration: 195, easing: Easing.inOut(Easing.sin) }),
-          withTiming(-HOLD_PEAK_Y * 0.12, { duration: 150, easing: Easing.inOut(Easing.sin) }),
-          withSpring(0, STRETCH_SETTLE_SPRING),
-        ),
+      holdDeformY.value = withSequence(
+        withTiming(-HOLD_PEAK_Y, { duration: 110, easing: Easing.out(Easing.cubic) }),
+        withTiming(HOLD_PEAK_Y * 0.36, { duration: 185, easing: Easing.inOut(Easing.sin) }),
+        withTiming(-HOLD_PEAK_Y * 0.12, { duration: 145, easing: Easing.inOut(Easing.sin) }),
+        withSpring(0, STRETCH_SETTLE_SPRING),
       );
     })
     .onStart(() => {
@@ -566,11 +564,14 @@ export function LiquidNavbar({
       const rawNext = dragStartPos.value + dx / dragStartSlot.value;
       const maxPos = tabs.length - 1;
       const clamped = Math.max(0, Math.min(maxPos, rawNext));
-      // UIKit-measured follow spring (omega=32, zeta=0.903) gives natural liquid lag.
+      // UIKit-measured follow spring (omega=32, zeta=0.903).
       dropletPos.value = withSpring(clamped, DRAG_FOLLOW_SPRING);
 
-      // Blend instantaneous dx/dt with RNGH velocityX so speed response stays crisp
-      // and never lags on Android touch coalescing.
+      // During scrubs, touch glow rides the lens center (matches Tabs.java).
+      const rNow = dropletRectFor(barWidth.value, barHeight.value, clamped, tabs.length);
+      glowX.value = rNow.left + rNow.width / 2;
+
+      // Blend instantaneous dx/dt with RNGH velocityX for crisp speed-driven stretch.
       const now = Date.now();
       const dtMs = now - lastDragTime.value;
       let instVel = dragVelSv.value;
@@ -601,9 +602,6 @@ export function LiquidNavbar({
         if (speed > 25) {
           moveDir.value = smoothedVel >= 0 ? 1 : -1;
         }
-        // Nonlinear speed curve: gentle at slow scrubs, dramatically stretchy on fast whips.
-        // Fast 24ms tracking ensures back-to-back touch frames reach the real speed target
-        // immediately, then auto-relax back to round when the finger pauses.
         const frac = Math.min(1, Math.pow(speed / DRAG_STRETCH_VELOCITY_PX, 0.78));
         const liftBoost = 1 + 0.32 * lift.value;
         const targetX = frac * DRAG_MAX_X * liftBoost;
@@ -623,7 +621,7 @@ export function LiquidNavbar({
       gestureEnded.value = true;
       draggingSv.value = false;
       releaseLift();
-      // Like UIKit (TabGlassGesture.java), select the tab nearest the FINGER on release.
+      // Select the tab nearest the FINGER on release (matches TabGlassGesture.java).
       const fingerPos = dragStartPos.value + (event.x - downX.value) / dragStartSlot.value;
       if (movedDistance.value < 4) {
         const index = Math.floor(downX.value / dragStartSlot.value);
@@ -650,11 +648,16 @@ export function LiquidNavbar({
 
   const gestures = Gesture.Exclusive(pan, tap);
 
-  const barWrapStyle = useAnimatedStyle(() => ({
-    width: barWidth.value,
-    height: barHeight.value,
-    transform: [{ scale: 1 + (BAR_PRESS_SCALE - 1) * barPress.value }],
-  }));
+  const barWrapStyle = useAnimatedStyle(() => {
+    const bw = barWidth.value;
+    // Exact measured UIKit whole-bar width growth (+14.58dp while pressed).
+    const s = bw > 0 ? 1 + (BAR_PRESS_GROW_DP * barPress.value) / bw : 1;
+    return {
+      width: bw,
+      height: barHeight.value,
+      transform: [{ scale: s }],
+    };
+  });
 
   const barStyle = useAnimatedStyle(() => ({
     borderRadius: barHeight.value / 2,
@@ -665,18 +668,40 @@ export function LiquidNavbar({
     height: barHeight.value + OUTSET * 2,
   }));
 
+  const barPressBrightenStyle = useAnimatedStyle(() => ({
+    opacity: BAR_PRESS_BRIGHTEN * lift.value,
+  }));
+
+  const touchGlowStyle = useAnimatedStyle(() => ({
+    opacity: GLOW_MAX_OPACITY * glowAlpha.value,
+    transform: [
+      { translateX: glowX.value - GLOW_DIAMETER_DP / 2 },
+      { translateY: barHeight.value / 2 - GLOW_DIAMETER_DP / 2 },
+      { scale: 1 + 2.0 * glowExpand.value },
+    ],
+  }));
+
   const dropletRect = useDerivedValue(() =>
     dropletRectFor(barWidth.value, barHeight.value, dropletPos.value, tabs.length),
   );
 
-  const dropletFrameStyle = useAnimatedStyle(() => {
+  // Compute additive +16dp expansion (+8dp every side) + jelly deformation once.
+  const lensTransform = useDerivedValue(() => {
+    'worklet';
     const rect = dropletRect.value;
-    const baseScale = 1 + (HOLD_SCALE - 1) * lift.value;
     const dx = deformX.value;
     const dy = deformY.value;
-    const scaleX = Math.max(0.7, baseScale * (1 + dx + holdDeformX.value));
-    const scaleY = Math.max(0.7, baseScale * (1 + dy + holdDeformY.value));
+    const liftAdd = LIFT_ADD_DP * lift.value;
+    const addSx = (rect.width + liftAdd) / rect.width;
+    const addSy = (rect.height + liftAdd) / rect.height;
+    const scaleX = Math.max(0.7, addSx * (1 + dx + holdDeformX.value));
+    const scaleY = Math.max(0.7, addSy * (1 + dy + holdDeformY.value));
     const leadX = dx > 0 ? moveDir.value * (dx / GLIDE_PEAK_X) * LEAD_PX : 0;
+    return { rect, scaleX, scaleY, leadX };
+  });
+
+  const dropletFrameStyle = useAnimatedStyle(() => {
+    const { rect, scaleX, scaleY, leadX } = lensTransform.value;
     return {
       width: rect.width,
       height: rect.height,
@@ -690,6 +715,45 @@ export function LiquidNavbar({
     };
   });
 
+  // Inverse scale on the inner clipped SelectedIconRow keeps glyphs undistorted
+  // even while the capsule squashes & stretches at high drag speeds.
+  const lensCounterScaleStyle = useAnimatedStyle(() => {
+    const { rect, scaleX, scaleY } = lensTransform.value;
+    return {
+      width: rect.width,
+      height: rect.height,
+      transform: [{ scaleX: 1 / scaleX }, { scaleY: 1 / scaleY }],
+    };
+  });
+
+  const lensSelectedRowOffsetStyle = useAnimatedStyle(() => {
+    const { rect, leadX } = lensTransform.value;
+    return {
+      width: barWidth.value,
+      height: barHeight.value,
+      transform: [{ translateX: -(rect.left + leadX) }, { translateY: -rect.top }],
+    };
+  });
+
+  const restingPlatterStyle = useAnimatedStyle(() => {
+    const rect = dropletRect.value;
+    const dx = deformX.value;
+    const dy = deformY.value;
+    const leadX = dx > 0 ? moveDir.value * (dx / GLIDE_PEAK_X) * LEAD_PX : 0;
+    return {
+      width: rect.width,
+      height: rect.height,
+      borderRadius: rect.height / 2,
+      opacity: platterOpacity.value,
+      transform: [
+        { translateX: rect.left + leadX },
+        { translateY: rect.top },
+        { scaleX: Math.max(0.7, 1 + dx) },
+        { scaleY: Math.max(0.7, 1 + dy) },
+      ],
+    };
+  });
+
   const dropletGlassWrapStyle = useAnimatedStyle(() => {
     const rect = dropletRect.value;
     return {
@@ -698,14 +762,11 @@ export function LiquidNavbar({
     };
   });
 
-  const dropletAspectSv = useDerivedValue(() => {
-    const rect = dropletRect.value;
-    return rect.width / rect.height;
-  });
+  const dropletLensOpacityStyle = useAnimatedStyle(() => ({
+    opacity: lift.value,
+  }));
 
   const dark = settings.mode === 'dark';
-  // Light mode uses the shader's Apple-measured liquidPill27 wash directly via
-  // tintMix (zero double-wash white veil on API 33+), and dark mode stays exact.
   const tintMix = dark
     ? DARK_TINT_MIX
     : Math.min(1, 0.65 + settings.legibilityVeil * 1.1);
@@ -715,14 +776,6 @@ export function LiquidNavbar({
       ? 0
       : settings.legibilityVeil * 0.45;
 
-  const dropletRestPillStyle = useAnimatedStyle(() => ({
-    opacity: 1 - lift.value,
-  }));
-
-  // Clear refractive water-droplet lens fades in cleanly on hold/drag.
-  const dropletLensOpacityStyle = useAnimatedStyle(() => ({
-    opacity: lift.value,
-  }));
   const tintColor: [number, number, number] = dark
     ? [24 / 255, 24 / 255, 28 / 255]
     : [1, 1, 1];
@@ -730,8 +783,6 @@ export function LiquidNavbar({
   const iconActive = dark ? '#FFFFFF' : '#111111';
   const iconInactive = dark ? 'rgba(255,255,255,0.68)' : 'rgba(0,0,0,0.58)';
   const veilColor = dark ? '#000000' : '#FFFFFF';
-  // Dark mode: Apple Music luminous white pill (+0.15).
-  // Light mode: measured iOS 27 GLASS_PLATTER_LIGHT soft darkening overlay (0.125).
   const restPillColor = dark ? 'rgba(255,255,255,0.15)' : 'rgba(0,0,0,0.125)';
   const fallbackFill = dark ? 'rgba(28,28,32,0.34)' : 'rgba(245,245,250,0.62)';
   const shadowOpacity = dark ? 0.28 : 0.14;
@@ -739,8 +790,6 @@ export function LiquidNavbar({
 
   const initialBarW = screenWidth * settings.barWidthPct;
   const barAspect = initialBarW / settings.barHeight;
-  const initialDropletRect = dropletRectFor(initialBarW, settings.barHeight, selectedIndex, tabs.length);
-  const initialDropletAspect = initialDropletRect.width / initialDropletRect.height;
 
   return (
     <View style={[styles.root, { bottom: insets.bottom + 16 }]}>
@@ -749,6 +798,7 @@ export function LiquidNavbar({
       >
         <GestureDetector gesture={gestures}>
           <Animated.View style={styles.bar}>
+            {/* 1. Bar glass + veil + press brighten + touch glow + perimeter hairline */}
             <Animated.View style={[styles.glassContainer, barStyle]}>
               {HAS_REFRACTION ? (
                 <Animated.View style={[styles.glassFill, barGlassWrapStyle]}>
@@ -778,6 +828,15 @@ export function LiquidNavbar({
               <View
                 style={[styles.veil, { backgroundColor: veilColor, opacity: effectiveVeil }]}
               />
+              {/* Whole-bar +11/255 press brightening (measured iOS 27). */}
+              <Animated.View
+                style={[styles.veil, styles.brightenWhite, barPressBrightenStyle]}
+                pointerEvents="none"
+              />
+              {/* 93dp soft white touch glow clipped inside bar capsule. */}
+              <Animated.View style={[styles.touchGlowWrap, touchGlowStyle]} pointerEvents="none">
+                <TouchGlow />
+              </Animated.View>
               <EdgeLight
                 intensity={settings.edgeLight}
                 aspect={barAspect}
@@ -786,64 +845,79 @@ export function LiquidNavbar({
               />
             </Animated.View>
 
-            {/* Single front icon row: always crisp above the droplet. */}
-            <Animated.View style={[styles.iconRow, { zIndex: 3 }]} pointerEvents="none">
-              <IconRow
-                tabs={tabs}
-                dropletPos={dropletPos}
-                labelFraction={labelFraction}
-                iconActive={iconActive}
-                iconInactive={iconInactive}
+            {/* 2. Resting selection platter (fades out on lift, returns on 0.40s spring). */}
+            <Animated.View style={[styles.overlayLayer, { zIndex: 1 }]} pointerEvents="none">
+              <Animated.View
+                style={[
+                  styles.dropletFrame,
+                  { backgroundColor: restPillColor },
+                  restingPlatterStyle,
+                ]}
               />
             </Animated.View>
 
-            {/* Active pill / held lens behind icons (zIndex 2). At rest, a clean
-                alpha-composited pill sits over the unbroken bar glass; on hold,
-                it crossfades smoothly to the clear refractive GlassView lens. */}
-            <Animated.View style={[styles.dropletOverlay, { zIndex: 2 }]} pointerEvents="none">
-              <Animated.View style={[styles.dropletFrame, dropletFrameStyle]}>
-                {/* Resting translucent active pill */}
-                <Animated.View
-                  style={[
-                    StyleSheet.absoluteFill,
-                    { backgroundColor: restPillColor },
-                    dropletRestPillStyle,
-                  ]}
-                />
-                {/* Clear refractive held droplet lens */}
-                <Animated.View style={[StyleSheet.absoluteFill, dropletLensOpacityStyle]}>
-                  {HAS_REFRACTION ? (
-                    <Animated.View style={[styles.dropletGlass, dropletGlassWrapStyle]}>
-                      <GlassView
-                        style={StyleSheet.absoluteFill}
-                        mode="droplet"
-                        magnification={1.0}
-                        held={held}
-                        tintMix={tintMix}
-                        tintColor={tintColor}
-                        accentColor={accentRgb}
-                        glowStrength={settings.refractionStrength}
-                        blurRadius={0}
-                      />
-                    </Animated.View>
-                  ) : (
-                    <View
-                      style={[
-                        StyleSheet.absoluteFill,
-                        {
-                          backgroundColor: dark
-                            ? 'rgba(255,255,255,0.12)'
-                            : 'rgba(255,255,255,0.45)',
-                        },
-                      ]}
+            {/* 3. Unselected tab content (1.0x, fades cleanly under the lens to prevent ghosts). */}
+            <Animated.View style={[styles.iconRow, { zIndex: 2 }]} pointerEvents="none">
+              <IconLayer
+                tabs={tabs}
+                selected={false}
+                color={iconInactive}
+                dropletPos={dropletPos}
+                labelFraction={labelFraction}
+                lift={lift}
+              />
+            </Animated.View>
+
+            {/* 4. Lifted crystal lens (unclipped so GlassView's outer 4dp lower shadow renders!). */}
+            <Animated.View style={[styles.overlayLayer, { zIndex: 3 }]} pointerEvents="none">
+              <Animated.View
+                style={[styles.dropletLensHost, dropletFrameStyle, dropletLensOpacityStyle]}
+              >
+                {HAS_REFRACTION ? (
+                  <Animated.View style={[styles.dropletGlass, dropletGlassWrapStyle]}>
+                    <GlassView
+                      style={StyleSheet.absoluteFill}
+                      mode="droplet"
+                      magnification={1.0}
+                      held={held}
+                      tintMix={tintMix}
+                      tintColor={tintColor}
+                      accentColor={accentRgb}
+                      glowStrength={settings.refractionStrength}
+                      blurRadius={0}
                     />
-                  )}
-                  <DropletEdgeLight
-                    aspectSv={dropletAspectSv}
-                    intensity={settings.edgeLight * 0.42}
-                    dark={dark}
-                    initialAspect={initialDropletAspect}
+                  </Animated.View>
+                ) : (
+                  <Animated.View
+                    style={[
+                      StyleSheet.absoluteFill,
+                      styles.fallbackLens,
+                      {
+                        backgroundColor: dark
+                          ? 'rgba(255,255,255,0.16)'
+                          : 'rgba(255,255,255,0.52)',
+                        borderColor: dark ? 'rgba(0,0,0,0.28)' : 'rgba(0,0,0,0.18)',
+                      },
+                    ]}
                   />
+                )}
+              </Animated.View>
+            </Animated.View>
+
+            {/* 5. Active tab content clipped strictly to the lens capsule & magnified to 1.16x! */}
+            <Animated.View style={[styles.overlayLayer, { zIndex: 4 }]} pointerEvents="none">
+              <Animated.View style={[styles.dropletFrame, styles.clipHidden, dropletFrameStyle]}>
+                <Animated.View style={[styles.counterOrigin, lensCounterScaleStyle]}>
+                  <Animated.View style={[styles.selectedIconRow, lensSelectedRowOffsetStyle]}>
+                    <IconLayer
+                      tabs={tabs}
+                      selected
+                      color={iconActive}
+                      dropletPos={dropletPos}
+                      labelFraction={labelFraction}
+                      lift={lift}
+                    />
+                  </Animated.View>
                 </Animated.View>
               </Animated.View>
             </Animated.View>
@@ -904,12 +978,28 @@ const styles = StyleSheet.create({
     top: 0,
     bottom: 0,
   },
+  brightenWhite: {
+    backgroundColor: '#FFFFFF',
+  },
+  touchGlowWrap: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    width: GLOW_DIAMETER_DP,
+    height: GLOW_DIAMETER_DP,
+  },
   iconRow: {
     position: 'absolute',
     left: 0,
     right: 0,
     top: 0,
     bottom: 0,
+    flexDirection: 'row',
+  },
+  selectedIconRow: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
     flexDirection: 'row',
   },
   tabSlot: {
@@ -933,14 +1023,7 @@ const styles = StyleSheet.create({
     includeFontPadding: false,
     textAlignVertical: 'center',
   },
-  labelOverlay: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    top: 0,
-    textAlign: 'center',
-  },
-  dropletOverlay: {
+  overlayLayer: {
     position: 'absolute',
     left: 0,
     right: 0,
@@ -948,10 +1031,27 @@ const styles = StyleSheet.create({
     bottom: 0,
     overflow: 'visible',
   },
+  dropletLensHost: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    overflow: 'visible',
+  },
   dropletFrame: {
     position: 'absolute',
     left: 0,
     top: 0,
+  },
+  clipHidden: {
     overflow: 'hidden',
+  },
+  counterOrigin: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+  },
+  fallbackLens: {
+    borderRadius: 9999,
+    borderWidth: 1,
   },
 });
