@@ -1,18 +1,10 @@
 /**
- * Simple settings sheet for the demo. Sliders and chips only; no
- * animation library, just a panel that appears above the navbar.
- *
- * Only Haziq's parameters are here: blur, refraction strength, droplet
- * magnification, edge light intensity, veil, mode and background.
- *
- * The sheet is a FIXED overlay (absolute, outside the background
- * ScrollView), so scrolling the background never moves it and the
- * settings never disappear. Its own content scrolls inside a capped
- * ScrollView, so every control stays reachable on a small screen.
+ * Fixed overlay settings sheet for tuning the Liquid Glass navbar parameters,
+ * switching backgrounds, and checking for APK updates.
  */
 
 import React from 'react';
-import { Pressable, ScrollView, StyleSheet, Switch, Text, useWindowDimensions, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import Slider from '@react-native-community/slider';
 import { BACKGROUNDS } from '../data/backgrounds';
 import type { NavbarSettings } from '../settings/settings';
@@ -23,15 +15,8 @@ interface SettingsSheetProps {
   backgroundId: string;
   onBackgroundChange: (id: string) => void;
   onClose: () => void;
-  /** BUILD 15 — the installed build number (app.json
-   *  android.versionCode, read at runtime). Shown in the App
-   *  section so the build on the phone is always visible. */
   localBuild: number | null;
-  /** True while a manual update check is in flight. */
   updateChecking: boolean;
-  /** Set (to the local build number) when a manual check reports
-   *  up-to-date — the ONLY place that message ever appears. Null
-   *  otherwise (never shown after a silent launch check). */
   updateUpToDateBuild: number | null;
   onCheckForUpdates: () => void;
 }
@@ -95,8 +80,6 @@ export function SettingsSheet({
     onSettingsChange({ ...settings, ...patch });
   };
 
-  // Cap the sheet's height so it never runs off the top of a small
-  // screen; the controls scroll inside the sheet instead.
   const { height: screenHeight } = useWindowDimensions();
 
   return (
@@ -112,120 +95,91 @@ export function SettingsSheet({
         style={{ maxHeight: screenHeight * 0.62 }}
         showsVerticalScrollIndicator={false}
       >
-      <SliderRow
-        label="Blur"
-        value={settings.barBlur}
-        display={String(Math.round(settings.barBlur))}
-        min={0}
-        max={100}
-        step={1}
-        onChange={(v) => set({ barBlur: v })}
-      />
-
-      <SliderRow
-        label="Refraction"
-        value={settings.refractionStrength}
-        display={settings.refractionStrength.toFixed(2)}
-        min={0}
-        max={1}
-        step={0.01}
-        onChange={(v) => set({ refractionStrength: v })}
-      />
-
-      <SliderRow
-        label="Droplet magnification"
-        value={settings.dropletMagnification}
-        display={settings.dropletMagnification.toFixed(2)}
-        min={1}
-        max={1.6}
-        step={0.01}
-        onChange={(v) => set({ dropletMagnification: v })}
-      />
-
-      <SliderRow
-        label="Edge light"
-        value={settings.edgeLight}
-        display={settings.edgeLight.toFixed(2)}
-        min={0}
-        max={1}
-        step={0.01}
-        onChange={(v) => set({ edgeLight: v })}
-      />
-
-      <SliderRow
-        label="Veil"
-        value={settings.legibilityVeil}
-        display={settings.legibilityVeil.toFixed(2)}
-        min={0}
-        max={1}
-        step={0.01}
-        onChange={(v) => set({ legibilityVeil: v })}
-      />
-
-      {/* BUILD 8 DIAGNOSTIC ONLY. Triples the bar shader's coherent
-          rim displacement (bendScale 3) so the device check can see
-          whether ANY displacement reaches the screen. Default OFF
-          — the shipped look is bendScale 1. Not a look setting. */}
-      <View style={styles.switchRow}>
-        <Text style={styles.rowLabel}>Bend x3 (diagnostic only)</Text>
-        <Switch
-          value={settings.bendDiagnostic}
-          onValueChange={(v) => set({ bendDiagnostic: v })}
-          trackColor={{ false: 'rgba(255,255,255,0.3)', true: '#FFFFFF' }}
-          thumbColor="#FFFFFF"
+        <SliderRow
+          label="Blur"
+          value={settings.barBlur}
+          display={String(Math.round(settings.barBlur))}
+          min={0}
+          max={100}
+          step={1}
+          onChange={(v) => set({ barBlur: v })}
         />
-      </View>
 
-      <Text style={styles.sectionLabel}>Mode</Text>
-      <View style={styles.chips}>
-        {(['dark', 'light'] as const).map((mode) => {
-          const selected = settings.mode === mode;
-          return (
-            <Pressable
-              key={mode}
-              style={[styles.chip, selected && styles.chipSelected]}
-              onPress={() => set({ mode })}
-            >
-              <Text style={[styles.chipText, selected && styles.chipTextSelected]}>
-                {mode === 'dark' ? 'Dark' : 'Light'}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </View>
+        <SliderRow
+          label="Refraction"
+          value={settings.refractionStrength}
+          display={settings.refractionStrength.toFixed(2)}
+          min={0}
+          max={1}
+          step={0.01}
+          onChange={(v) => set({ refractionStrength: v })}
+        />
 
-      <Text style={styles.sectionLabel}>Background</Text>
-      <View style={styles.chips}>
-        {BACKGROUNDS.map((bg) => {
-          const selected = backgroundId === bg.id;
-          return (
-            <Pressable
-              key={bg.id}
-              style={[styles.chip, selected && styles.chipSelected]}
-              onPress={() => onBackgroundChange(bg.id)}
-            >
-              <Text style={[styles.chipText, selected && styles.chipTextSelected]}>{bg.label}</Text>
-            </Pressable>
-          );
-        })}
-      </View>
+        <SliderRow
+          label="Edge light"
+          value={settings.edgeLight}
+          display={settings.edgeLight.toFixed(2)}
+          min={0}
+          max={1}
+          step={0.01}
+          onChange={(v) => set({ edgeLight: v })}
+        />
 
-      {/* BUILD 15 — IN-APP UPDATES. The installed build number
-          (app.json android.versionCode) and the manual check. The
-          launch check is silent and never reports here; only a
-          manual tap reports "You're on the latest build". A newer
-          build raises the update modal instead of a line here. */}
-      <Text style={styles.sectionLabel}>App</Text>
-      <Row label="Build" value={localBuild !== null ? `Build ${localBuild}` : 'unknown'} />
-      <Pressable style={styles.updateRow} onPress={onCheckForUpdates} disabled={updateChecking}>
-        <Text style={styles.rowLabel}>Check for updates</Text>
-        <Text style={styles.rowValue}>{updateChecking ? 'Checking…' : 'Check'}</Text>
-      </Pressable>
-      {updateUpToDateBuild !== null ? (
-        <Text style={styles.updateNote}>
-          You&apos;re on the latest build (Build {updateUpToDateBuild}).
-        </Text>
-      ) : null}
+        <SliderRow
+          label="Veil"
+          value={settings.legibilityVeil}
+          display={settings.legibilityVeil.toFixed(2)}
+          min={0}
+          max={1}
+          step={0.01}
+          onChange={(v) => set({ legibilityVeil: v })}
+        />
+
+        <Text style={styles.sectionLabel}>Mode</Text>
+        <View style={styles.chips}>
+          {(['dark', 'light'] as const).map((mode) => {
+            const selected = settings.mode === mode;
+            return (
+              <Pressable
+                key={mode}
+                style={[styles.chip, selected && styles.chipSelected]}
+                onPress={() => set({ mode })}
+              >
+                <Text style={[styles.chipText, selected && styles.chipTextSelected]}>
+                  {mode === 'dark' ? 'Dark' : 'Light'}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+
+        <Text style={styles.sectionLabel}>Background</Text>
+        <View style={styles.chips}>
+          {BACKGROUNDS.map((bg) => {
+            const selected = backgroundId === bg.id;
+            return (
+              <Pressable
+                key={bg.id}
+                style={[styles.chip, selected && styles.chipSelected]}
+                onPress={() => onBackgroundChange(bg.id)}
+              >
+                <Text style={[styles.chipText, selected && styles.chipTextSelected]}>{bg.label}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
+
+        <Text style={styles.sectionLabel}>App</Text>
+        <Row label="Build" value={localBuild !== null ? `Build ${localBuild}` : 'unknown'} />
+        <Pressable style={styles.updateRow} onPress={onCheckForUpdates} disabled={updateChecking}>
+          <Text style={styles.rowLabel}>Check for updates</Text>
+          <Text style={styles.rowValue}>{updateChecking ? 'Checking…' : 'Check'}</Text>
+        </Pressable>
+        {updateUpToDateBuild !== null ? (
+          <Text style={styles.updateNote}>
+            You&apos;re on the latest build (Build {updateUpToDateBuild}).
+          </Text>
+        ) : null}
       </ScrollView>
     </View>
   );
@@ -277,12 +231,6 @@ const styles = StyleSheet.create({
   slider: {
     width: '100%',
     height: 32,
-  },
-  switchRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginTop: 10,
   },
   sectionLabel: {
     fontFamily: 'Inter-Medium',

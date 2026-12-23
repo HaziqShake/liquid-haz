@@ -49,6 +49,18 @@ class AppUpdaterModule : Module() {
     get() = appContext.reactContext
       ?: throw IllegalStateException("React context not available")
 
+  // Converts a file:// URI (returned by Expo FileSystem.documentDirectory)
+  // or a plain filesystem path into a java.io.File. Passing a raw "file://"
+  // string directly to File(path) looks for a literal "file:" directory.
+  private fun resolveLocalFile(path: String): File {
+    val cleanPath = if (path.startsWith("file://")) {
+      Uri.parse(path).path ?: path.removePrefix("file://")
+    } else {
+      path
+    }
+    return File(cleanPath)
+  }
+
   override fun definition() = ModuleDefinition {
     Name("AppUpdater")
 
@@ -78,17 +90,16 @@ class AppUpdaterModule : Module() {
     }
 
     // Fires the system package installer for the APK at `path`
-    // (a plain filesystem path, e.g. the expo-file-system
-    // documentDirectory file). The APK is shared as a
+    // (accepts either a plain filesystem path or a file:// URI from
+    // expo-file-system). The APK is shared as a
     // content://<package>.appupdater.fileprovider/... URI with
     // FLAG_GRANT_READ_URI_PERMISSION, MIME
     // application/vnd.android.package-archive, action ACTION_VIEW.
-    // The system installer shows its own Install screen; the user
-    // taps Install and the app is replaced in place. Returns
-    // immediately — installation itself is asynchronous and the
-    // app process is replaced, so there is no result to await.
     Function("installApk") { path: String ->
-      val file = File(path)
+      val file = resolveLocalFile(path)
+      if (!file.exists()) {
+        throw IllegalArgumentException("Update APK not found at ${file.absolutePath}")
+      }
       val uri = FileProvider.getUriForFile(
         context,
         "${context.packageName}.appupdater.fileprovider",
@@ -110,12 +121,11 @@ class AppUpdaterModule : Module() {
 
     // SHA-256 of the file at `path`, streamed in 8KB chunks so a
     // ~37MB APK never sits in memory as a string. Async: hashing
-    // takes ~100-300ms and must not block the JS thread. Used to
-    // verify the download against the .sha256 asset published
-    // alongside the APK in the GitHub Release (when present).
+    // takes ~100-300ms and must not block the JS thread.
     AsyncFunction("sha256File") { path: String ->
+      val file = resolveLocalFile(path)
       val digest = MessageDigest.getInstance("SHA-256")
-      FileInputStream(File(path)).use { input ->
+      FileInputStream(file).use { input ->
         val buffer = ByteArray(8192)
         var read: Int
         while (input.read(buffer).also { read = it } != -1) {

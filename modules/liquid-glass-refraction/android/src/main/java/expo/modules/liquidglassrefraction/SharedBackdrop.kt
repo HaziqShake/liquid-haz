@@ -319,40 +319,31 @@ internal class SharedBackdrop(private val scale: Int) {
     return target.canvas
   }
 
+  private val pillPath = Path()
+  private val filterPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+  private val tintPaint = Paint().apply { style = Paint.Style.FILL }
+  private val smallSrcRect = Rect()
+  private val smallDstRect = RectF()
+  private val pillRect = RectF()
+  private val drawDstRect = RectF()
+  private var smallBmp: Bitmap? = null
+  private var smallCanvas: Canvas? = null
+
   /**
-   * BUILD 14 — the bar-included strip WITH A SYNTHETIC PILL
-   * SURFACE. Builds the bar bitmap instead of capturing it whole:
-   *   1. the background-only strip, copied opaque (the photo
-   *      under everything);
-   *   2. the synthetic pill: the photo under the pill region,
-   *      software-blurred to blurDp and tinted at tintMix,
-   *      clipped to the pill's rounded rect (drawSyntheticPill).
-   * BUILD 16: there is NO step 3 anymore. Build 14 drew the
-   * navbar's NON-GLASS content over the pill here (navbarRoot.draw
-   * — icons, labels, edge light), which is exactly the back copy
-   * of the icons Haziq rejects. The bar bitmap is photo +
-   * synthetic pill ONLY; the icons render only in the single
-   * front row in TS, above the droplet, always. The caller passes
-   * the bar rect in ROOT pixels (layout rect, from GlassView).
-   * The strip, the bitmap size and the origin are the same as the
-   * background strip's, so the droplet's mapping is unchanged.
-   * One Logcat line per bar capture (success or skip), so the
-   * device check can see which path actually ran.
-   * BUILD 16 — NO PLAIN-CAPTURE FALLBACK. When there is no usable
-   * background strip to build from (first frame, or the strip
-   * changed size between the two captures), the bar capture is
-   * SKIPPED outright — the droplet reuses the last bar frame —
-   * instead of falling back to a plain capture that would draw
-   * the navbar (icons) back in. lastBarCaptureSynthetic reads
-   * false and the skip is logged, never silent.
-   * @return null on success (or a no-op / skip), or the throwable
-   * if a draw refused a software draw.
+   * Builds the droplet's synthetic bar strip:
+   *   1. the background-only strip copied opaque;
+   *   2. a synthetic pill surface (the photo under the pill region,
+   *      downscale/upscale blurred to blurDp and tinted at tintMix,
+   *      clipped to the pill rounded rect).
+   *
+   * No icons, labels, or bar edge light are drawn into this bitmap —
+   * the icons render exclusively in the single front row above the
+   * droplet. When no usable background strip exists yet, the capture
+   * is skipped so the droplet reuses its last bar frame.
    */
   fun captureBarStripSynthetic(
     root: View,
     frame: Long,
-    dropletFrame: View,
-    barVeil: View?,
     barRectPx: Rect,
     tintRgb: FloatArray,
     tintMix: Float,
@@ -369,69 +360,37 @@ internal class SharedBackdrop(private val scale: Int) {
     val c = stripCanvas(bar, strip, root, density)
     val barBmp = bar.bitmap
     if (c == null || barBmp == null) {
-      // No bar bitmap to draw into: skip outright. A plain capture
-      // here would draw the navbar (icons) back in — build 16
-      // forbids it, so the droplet reuses the last bar frame.
       lastBarCaptureSynthetic = false
-      Log.w(TAG, "bar capture: no bar bitmap, skipping bar capture (droplet reuses last bar frame)")
+      Log.w(TAG, "bar capture: no bar bitmap, skipping (droplet reuses last bar frame)")
       return null
     }
     if (bgBmp == null || bgBmp.isRecycled) {
-      // No background strip to build from (first frame, or the
-      // strip changed size between the two captures): skip
-      // outright, for the same reason — never a plain capture.
       lastBarCaptureSynthetic = false
-      Log.w(TAG, "bar capture: no usable bg strip, skipping bar capture (droplet reuses last bar frame)")
+      Log.w(TAG, "bar capture: no usable bg strip, skipping (droplet reuses last bar frame)")
       return null
     }
-    // A size mismatch between the bg and bar bitmaps (if it ever
-    // happens — the strip is fixed within a frame, so it should
-    // not) is harmless: drawBitmap clips to the canvas, and rows
-    // past the strip are never sampled.
-    val frameWasVisible = dropletFrame.visibility
-    val veilWasVisible = barVeil?.visibility
-    dropletFrame.visibility = View.INVISIBLE
-    if (barVeil != null) barVeil.visibility = View.INVISIBLE
     capturing = true
     return try {
-      // 1. The background strip, opaque — the photo under everything.
       barBmp.eraseColor(Color.TRANSPARENT)
       c.drawBitmap(bgBmp, 0f, 0f, null)
-      // 2. The synthetic pill: blurred photo + tint, clipped to the pill.
       drawSyntheticPill(c, bgBmp, barRectPx, strip.top, tintRgb, tintMix, blurDp, density)
-      // BUILD 16: NO step 3. Nothing is drawn over the pill — no
-      // navbar root, no icons, no labels, no bar edge light. The
-      // droplet keeps its own DropletEdgeLight above the glass.
-      // Mark captured ONLY after a successful draw (build 14 — see captureStrip).
       bar.capturedFrame = frame
       bar.capturedStripTopPx = strip.top
       bar.capturedStripHeightPx = strip.height()
       bar.stripTopPx = strip.top
       lastBarCaptureSynthetic = true
-      Log.d(TAG, "bar capture: synthetic pill drawn (icons NOT drawn, build 16), strip ${strip.width()}x${strip.height()} bar ${barBmp.width}x${barBmp.height} pill ${barRectPx.width()}x${barRectPx.height()} root px")
       null
     } catch (t: Throwable) {
       lastBarCaptureSynthetic = false
       t
     } finally {
       capturing = false
-      dropletFrame.visibility = frameWasVisible
-      if (barVeil != null && veilWasVisible != null) barVeil.visibility = veilWasVisible
     }
   }
 
   /**
-   * BUILD 14 — draw the synthetic pill surface into the bar strip
-   * canvas (bitmap px): the photo under the pill region, blurred
-   * to blurDp, tinted at tintMix, clipped to the pill's rounded
-   * rect. The blur is a downscale-upscale (bilinear): the pill
-   * region is drawn into a 1/4-size bitmap and back, which softens
-   * detail by ~blurDp without RenderScript or a hardware-only
-   * RenderEffect. With blurDp < 1 there is nothing to soften — the
-   * region is already the raw photo from step 1 — so only the tint
-   * is drawn. The tint is the tint colour at alpha tintMix over the
-   * photo, which is exactly mix(photo, tint, tintMix) for the
-   * opaque photo.
+   * Draws the synthetic pill surface (downscale/upscale bilinear blur +
+   * tint) into the bar strip canvas, reusing temporary objects across frames.
    */
   private fun drawSyntheticPill(
     canvas: Canvas,
@@ -450,13 +409,9 @@ internal class SharedBackdrop(private val scale: Int) {
     val bottom = (barRectPx.bottom - stripTopPx) / s
     if (right <= left || bottom <= top) return
     val radius = (bottom - top) / 2f
-    val pillRect = RectF(left, top, right, bottom)
-    val filterPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    pillRect.set(left, top, right, bottom)
     val blurPx = blurDp * density / s
     if (blurPx >= 1f) {
-      // Blurred photo: downscale the pill region (+margin, so the
-      // downscale edge never shows at the rim) to 1/4, then draw it
-      // back up, clipped to the pill.
       val margin = (blurPx * 2f).toInt() + 4
       val srcL = max(0, left.toInt() - margin)
       val srcT = max(0, top.toInt() - margin)
@@ -466,36 +421,33 @@ internal class SharedBackdrop(private val scale: Int) {
         val factor = 4
         val smallW = max(1, (srcR - srcL) / factor)
         val smallH = max(1, (srcB - srcT) / factor)
-        val small = Bitmap.createBitmap(smallW, smallH, Bitmap.Config.ARGB_8888)
-        val sc = Canvas(small)
-        sc.drawBitmap(
-          bgBmp, Rect(srcL, srcT, srcR, srcB),
-          RectF(0f, 0f, smallW.toFloat(), smallH.toFloat()), filterPaint,
-        )
-        val path = Path()
-        path.addRoundRect(pillRect, radius, radius, Path.Direction.CW)
+        var tmp = smallBmp
+        if (tmp == null || tmp.isRecycled || tmp.width != smallW || tmp.height != smallH) {
+          tmp?.recycle()
+          tmp = Bitmap.createBitmap(smallW, smallH, Bitmap.Config.ARGB_8888)
+          smallBmp = tmp
+          smallCanvas = Canvas(tmp)
+        }
+        val sc = smallCanvas ?: return
+        smallSrcRect.set(srcL, srcT, srcR, srcB)
+        smallDstRect.set(0f, 0f, smallW.toFloat(), smallH.toFloat())
+        sc.drawBitmap(bgBmp, smallSrcRect, smallDstRect, filterPaint)
+        pillPath.reset()
+        pillPath.addRoundRect(pillRect, radius, radius, Path.Direction.CW)
+        drawDstRect.set(srcL.toFloat(), srcT.toFloat(), srcR.toFloat(), srcB.toFloat())
         canvas.save()
-        canvas.clipPath(path)
-        canvas.drawBitmap(
-          small, null,
-          RectF(srcL.toFloat(), srcT.toFloat(), srcR.toFloat(), srcB.toFloat()),
-          filterPaint,
-        )
+        canvas.clipPath(pillPath)
+        canvas.drawBitmap(tmp, null, drawDstRect, filterPaint)
         canvas.restore()
-        small.recycle()
       }
     }
-    // Tint: mix the tint colour in at tintMix.
     if (tintMix > 0f) {
-      val tintPaint = Paint().apply {
-        color = Color.argb(
-          (tintMix * 255f).roundToInt().coerceIn(0, 255),
-          (tintRgb[0] * 255f).roundToInt().coerceIn(0, 255),
-          (tintRgb[1] * 255f).roundToInt().coerceIn(0, 255),
-          (tintRgb[2] * 255f).roundToInt().coerceIn(0, 255),
-        )
-        style = Paint.Style.FILL
-      }
+      tintPaint.color = Color.argb(
+        (tintMix * 255f).roundToInt().coerceIn(0, 255),
+        (tintRgb[0] * 255f).roundToInt().coerceIn(0, 255),
+        (tintRgb[1] * 255f).roundToInt().coerceIn(0, 255),
+        (tintRgb[2] * 255f).roundToInt().coerceIn(0, 255),
+      )
       canvas.drawRoundRect(pillRect, radius, radius, tintPaint)
     }
   }
@@ -519,6 +471,9 @@ internal class SharedBackdrop(private val scale: Int) {
       target.capturedStripHeightPx = -1
       target.stripTopPx = 0
     }
+    smallBmp?.recycle()
+    smallBmp = null
+    smallCanvas = null
     glassRects.clear()
   }
 

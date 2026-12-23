@@ -1,20 +1,6 @@
 /**
- * Demo screen: a scrolling photo background with Haziq's liquid glass
- * navbar on top.
- *
- * BUILD 11 (SDK 54): expo-blur 15 has no BlurTargetView — the
- * background Image + ScrollView are wrapped in a plain View now.
- * The below-API-33 fallback BlurView blurs what is behind it
- * directly (experimentalBlurMethod="dimezisBlurView"); the native
- * glass on API 33+ captures its own backdrop and never needed a
- * target.
- *
- * Scroll drives the label fraction: accumulate the scroll delta,
- * collapse the labels past 60px down, expand past 60px up, reset the
- * accumulator when the direction changes, expand at the very top. The
- * fraction animates over 300ms with the standard cubic-bezier(0.2, 0,
- * 0, 1). The scroll handler runs on an Animated.ScrollView, never a
- * plain ScrollView with a worklet.
+ * Demo screen: a scrolling photo background with the Liquid Glass navbar,
+ * settings sheet, and in-app updater modal.
  */
 
 import React, { useCallback, useEffect, useState } from 'react';
@@ -42,18 +28,18 @@ const TABS: LiquidTabItem[] = [
 ];
 
 const CARDS = [
+  { title: 'City Night', body: 'Neon city at night. Vivid lights glow right through the translucent pill.' },
   { title: 'Mountain Lake', body: 'Orange sunset reflection in the river, right behind the bar.' },
   { title: 'Night Peaks', body: 'Dark scene, bright stars and a snowy peak above the bar.' },
   { title: 'Ocean Wave', body: 'High-frequency water texture under the bar.' },
-  { title: 'Foggy Hills', body: 'Green valley and the road run right under the bar.' },
   { title: 'Live Blur', body: 'The bar blurs whatever is behind it, live, as the list scrolls.' },
-  { title: 'Refraction', body: 'The background bends at the glass edge. Look at the rim, not the middle.' },
-  { title: 'The Droplet', body: 'A clear lens over the active tab, the same glass as the bar. At rest it does not magnify at all. Hold it and it magnifies uniformly in place — no lift, and the blur stays.' },
-  { title: 'Drag the Bar', body: 'Press and drag across the bar. The droplet follows your finger and snaps to the nearest tab.' },
-  { title: 'Tap a Tab', body: 'A tap picks the tab under your finger. The droplet glides there with ease-out exponential easing.' },
-  { title: 'Scroll to Shrink', body: 'Scroll down and the labels collapse and the bar shrinks. Switching tabs never grows it back. Scroll up to bring them back.' },
-  { title: 'Edge Light', body: 'The rim is brightest at the top-left and bottom-right corners and fades fast to nothing along the edges.' },
-  { title: 'iOS 27 Default', body: 'Moderate tint. Not crystal clear, not heavily tinted. The photo stays visible through the glass.' },
+  { title: 'Refraction', body: 'The background bends coherently at the glass rim with zero rainbow fringe.' },
+  { title: 'The Droplet', body: 'A luminous glass capsule sitting behind the active tab. Hold to enlarge it cleanly in place while its blur and veil clear.' },
+  { title: 'Drag the Bar', body: 'Press and drag across the bar. The droplet follows your finger with continuous proximity fade across icons.' },
+  { title: 'Tap a Tab', body: 'A tap glides the droplet there with ease-out exponential easing and activates on landing.' },
+  { title: 'Scroll to Shrink', body: 'Scroll down to collapse labels and shrink the bar. Scroll up to bring them back.' },
+  { title: 'Fresnel Edge Light', body: 'Continuous hairline rim with top-left and bottom-right specular lips tinted subtly by the scene.' },
+  { title: 'iOS 26 Glass', body: 'Vibrant translucency with a light adaptive veil so scene colors glow through the glass.' },
 ];
 
 const SCROLL_THRESHOLD = 60;
@@ -65,31 +51,15 @@ export function DemoScreen(): React.JSX.Element {
   const [backgroundId, setBackgroundId] = useState(BACKGROUNDS[0].id);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [showSettings, setShowSettings] = useState(false);
-  // BUILD 15 — IN-APP UPDATES. The update state machine lives in
-  // useAppUpdate (src/updates/): silent check once per launch
-  // (shows the modal only when a newer build exists — nothing at
-  // all otherwise), plus the manual check from the settings sheet.
-  // The modal renders below, above the navbar.
+
   const update = useAppUpdate();
   useEffect(() => {
     void update.checkSilent();
-    // Once per launch only; checkSilent is stable by ref.
+    // Run once per launch.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  // BUILD 15: the debug readout is GONE (removed 17 Nov 2026 —
-  // Haziq's build 15 list). What used to print on screen
-  // (getGlassDebug + lift) is deleted entirely from this file:
-  // the import, the debugText state, the 1-second poll effect,
-  // the overlay Text and the debugText style. The lift SharedValue
-  // STAYS — the navbar needs it as a prop (hold progress 0..1,
-  // drives the hold frame scale, blur/veil fades and group
-  // centring). Logcat output is KEPT: GlassDebugState.snapshot()
-  // and the Log.d/Log.w lines in GlassView.kt, plus the
-  // getGlassDebug bridge in LiquidGlassRefractionModule.kt and
-  // modules/liquid-glass-refraction/src/index.ts — the device
-  // check reads the glass state from Logcat now, not the screen.
-  const lift = useSharedValue(0);
 
+  const lift = useSharedValue(0);
   const labelFraction = useSharedValue(1);
   const lastOffset = useSharedValue(0);
   const accumulated = useSharedValue(0);
@@ -106,7 +76,6 @@ export function DemoScreen(): React.JSX.Element {
       lastOffset.value = y;
       if (delta === 0) return;
 
-      // At the very top, expand the labels.
       if (y <= 0) {
         if (labelFraction.value !== 1) {
           labelFraction.value = withTiming(1, LABEL_ANIMATION);
@@ -117,17 +86,14 @@ export function DemoScreen(): React.JSX.Element {
 
       accumulated.value += delta;
 
-      // Scrolling down past the threshold collapses the labels.
       if (accumulated.value > SCROLL_THRESHOLD && labelFraction.value !== 0) {
         labelFraction.value = withTiming(0, LABEL_ANIMATION);
         accumulated.value = 0;
       } else if (accumulated.value < -SCROLL_THRESHOLD && labelFraction.value !== 1) {
-        // Scrolling up past the threshold expands them again.
         labelFraction.value = withTiming(1, LABEL_ANIMATION);
         accumulated.value = 0;
       }
 
-      // Reset the accumulator when the direction changes.
       if (delta > 0 && accumulated.value < 0) accumulated.value = delta;
       if (delta < 0 && accumulated.value > 0) accumulated.value = delta;
     },
@@ -149,7 +115,7 @@ export function DemoScreen(): React.JSX.Element {
           ]}
         >
           <Text style={styles.title}>Liquid Navbar</Text>
-          <Text style={styles.subtitle}>Haziq&apos;s own liquid glass navbar</Text>
+          <Text style={styles.subtitle}>iOS 26-inspired liquid glass navbar</Text>
           {CARDS.map((card) => (
             <View key={card.title} style={styles.card}>
               <Text style={styles.cardTitle}>{card.title}</Text>
@@ -174,6 +140,7 @@ export function DemoScreen(): React.JSX.Element {
         labelFraction={labelFraction}
         lift={lift}
         settings={settings}
+        accentColor={background.accent}
       />
 
       <UpdateModal
@@ -229,7 +196,7 @@ const styles = StyleSheet.create({
     marginBottom: 20,
   },
   card: {
-    backgroundColor: 'rgba(15,15,17,0.55)',
+    backgroundColor: 'rgba(15,15,17,0.52)',
     borderRadius: 18,
     padding: 16,
     marginBottom: 12,
@@ -243,7 +210,7 @@ const styles = StyleSheet.create({
     fontFamily: 'Inter-Regular',
     fontSize: 14,
     lineHeight: 20,
-    color: 'rgba(255,255,255,0.75)',
+    color: 'rgba(255,255,255,0.78)',
     marginTop: 6,
   },
   settingsButton: {
