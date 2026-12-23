@@ -23,10 +23,8 @@ import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 
 import { Platform, StyleSheet, useWindowDimensions, View } from 'react-native';
 import Animated, {
   Easing,
-  interpolateColor,
   runOnJS,
   runOnUI,
-  useAnimatedProps,
   useAnimatedReaction,
   useAnimatedStyle,
   useDerivedValue,
@@ -73,9 +71,11 @@ const GLIDE_PEAK_X = 0.16;
 const GLIDE_PEAK_Y = 0.19;
 const HOLD_PEAK_X = 0.14;
 const HOLD_PEAK_Y = 0.16;
-const MAX_EDGE_SQUASH_X = 0.09;
-const MAX_EDGE_SQUASH_Y = 0.10;
-const STRETCH_VELOCITY_PX = 2100;
+const MAX_EDGE_SQUASH_X = 0.12;
+const MAX_EDGE_SQUASH_Y = 0.13;
+const DRAG_MAX_X = 0.22;
+const DRAG_MAX_Y = 0.20;
+const DRAG_STRETCH_VELOCITY_PX = 1650;
 const LEAD_PX = 8;
 
 export interface LiquidTabItem {
@@ -260,7 +260,6 @@ function dropletRectFor(
 function TabContent({
   tab,
   index,
-  initialActive,
   dropletPos,
   labelFraction,
   iconActive,
@@ -268,17 +267,12 @@ function TabContent({
 }: {
   tab: LiquidTabItem;
   index: number;
-  initialActive: boolean;
   dropletPos: SharedValue<number>;
   labelFraction: SharedValue<number>;
   iconActive: string;
   iconInactive: string;
 }): React.JSX.Element {
   const Icon = tab.icon;
-  const AnimatedIcon = useMemo(() => Animated.createAnimatedComponent(Icon), [Icon]);
-
-  // Initial color computed from plain React props (never reading .value during render).
-  const initialColor = initialActive ? iconActive : iconInactive;
 
   const prox = useDerivedValue(() => {
     'worklet';
@@ -286,8 +280,14 @@ function TabContent({
     return d >= 1 ? 0 : 1 - d;
   });
 
-  const iconAnimatedProps = useAnimatedProps(() => ({
-    color: interpolateColor(prox.value, [0, 1], [iconInactive, iconActive]),
+  // Crossfade two plain static icon/label layers on the GPU UI thread.
+  // Avoids phosphor-react-native + Reanimated 4 animatedProps ignoring color
+  // changes on `<G fill>` (which left icons stuck white in light mode).
+  const activeOpacityStyle = useAnimatedStyle(() => ({
+    opacity: prox.value,
+  }));
+  const inactiveOpacityStyle = useAnimatedStyle(() => ({
+    opacity: 1 - prox.value,
   }));
 
   const labelStyle = useAnimatedStyle(() => ({
@@ -296,22 +296,25 @@ function TabContent({
     opacity: labelFraction.value,
   }));
 
-  const labelTextStyle = useAnimatedStyle(() => ({
-    color: interpolateColor(prox.value, [0, 1], [iconInactive, iconActive]),
-  }));
-
   return (
     <>
-      <View>
-        <AnimatedIcon
-          size={ICON_DP}
-          color={initialColor}
-          animatedProps={iconAnimatedProps}
-          weight="regular"
-        />
+      <View style={styles.iconBox}>
+        <Animated.View style={[StyleSheet.absoluteFill, inactiveOpacityStyle]}>
+          <Icon size={ICON_DP} color={iconInactive} weight="regular" />
+        </Animated.View>
+        <Animated.View style={[StyleSheet.absoluteFill, activeOpacityStyle]}>
+          <Icon size={ICON_DP} color={iconActive} weight="regular" />
+        </Animated.View>
       </View>
       <Animated.View style={[styles.labelWrap, labelStyle]}>
-        <Animated.Text style={[styles.label, labelTextStyle]}>{tab.label}</Animated.Text>
+        <Animated.Text style={[styles.label, { color: iconInactive }, inactiveOpacityStyle]}>
+          {tab.label}
+        </Animated.Text>
+        <Animated.Text
+          style={[styles.label, styles.labelOverlay, { color: iconActive }, activeOpacityStyle]}
+        >
+          {tab.label}
+        </Animated.Text>
       </Animated.View>
     </>
   );
@@ -319,14 +322,12 @@ function TabContent({
 
 function IconRow({
   tabs,
-  initialSelectedIndex,
   dropletPos,
   labelFraction,
   iconActive,
   iconInactive,
 }: {
   tabs: LiquidTabItem[];
-  initialSelectedIndex: number;
   dropletPos: SharedValue<number>;
   labelFraction: SharedValue<number>;
   iconActive: string;
@@ -339,7 +340,6 @@ function IconRow({
           <TabContent
             tab={tab}
             index={index}
-            initialActive={index === initialSelectedIndex}
             dropletPos={dropletPos}
             labelFraction={labelFraction}
             iconActive={iconActive}
@@ -362,9 +362,6 @@ export function LiquidNavbar({
 }: LiquidNavbarProps): React.JSX.Element {
   const insets = useSafeAreaInsets();
   const { width: screenWidth } = useWindowDimensions();
-
-  // Capture initial selection once for static initial paint before UI thread takes over.
-  const initialSelectedRef = useRef(selectedIndex);
 
   const screenWidthSv = useSharedValue(screenWidth);
   useEffect(() => {
@@ -507,6 +504,9 @@ export function LiquidNavbar({
 
   const downX = useSharedValue(0);
   const downY = useSharedValue(0);
+  const lastDragX = useSharedValue(0);
+  const lastDragTime = useSharedValue(0);
+  const dragVelSv = useSharedValue(0);
   const dragStartPos = useSharedValue(0);
   const dragStartSlot = useSharedValue(0);
   const movedDistance = useSharedValue(0);
@@ -519,6 +519,9 @@ export function LiquidNavbar({
       'worklet';
       downX.value = event.x;
       downY.value = event.y;
+      lastDragX.value = event.x;
+      lastDragTime.value = Date.now();
+      dragVelSv.value = 0;
       dragStartPos.value = dropletPos.value;
       dragStartSlot.value = barWidth.value / tabs.length;
       movedDistance.value = 0;
@@ -566,26 +569,51 @@ export function LiquidNavbar({
       // UIKit-measured follow spring (omega=32, zeta=0.903) gives natural liquid lag.
       dropletPos.value = withSpring(clamped, DRAG_FOLLOW_SPRING);
 
+      // Blend instantaneous dx/dt with RNGH velocityX so speed response stays crisp
+      // and never lags on Android touch coalescing.
+      const now = Date.now();
+      const dtMs = now - lastDragTime.value;
+      let instVel = dragVelSv.value;
+      if (dtMs >= 4 && dtMs < 200) {
+        instVel = ((event.x - lastDragX.value) / dtMs) * 1000;
+        lastDragX.value = event.x;
+        lastDragTime.value = now;
+      }
+      const rnghVel = Number.isFinite(event.velocityX) ? event.velocityX : instVel;
+      const rawVel = Math.abs(rnghVel) > 40 ? 0.55 * rnghVel + 0.45 * instVel : instVel;
+      const smoothedVel = dragVelSv.value * 0.42 + rawVel * 0.58;
+      dragVelSv.value = smoothedVel;
+
       if (rawNext < 0 || rawNext > maxPos) {
         const overshoot = rawNext < 0 ? -rawNext : rawNext - maxPos;
-        const squashX = -Math.min(MAX_EDGE_SQUASH_X, overshoot * 0.16);
-        const bulgeY = Math.min(MAX_EDGE_SQUASH_Y, overshoot * 0.18);
-        deformX.value = withTiming(squashX, { duration: 80, easing: Easing.out(Easing.quad) });
-        deformY.value = withTiming(bulgeY, { duration: 80, easing: Easing.out(Easing.quad) });
-      } else {
-        const speed = Math.abs(event.velocityX);
-        if (speed > 20) {
-          moveDir.value = event.velocityX >= 0 ? 1 : -1;
-        }
-        const frac = Math.min(1, speed / STRETCH_VELOCITY_PX);
-        const targetX = frac * GLIDE_PEAK_X;
-        const targetY = -frac * GLIDE_PEAK_Y;
+        const squashX = -Math.min(MAX_EDGE_SQUASH_X, overshoot * 0.18);
+        const bulgeY = Math.min(MAX_EDGE_SQUASH_Y, overshoot * 0.20);
         deformX.value = withSequence(
-          withTiming(targetX, { duration: 85, easing: Easing.out(Easing.sin) }),
+          withTiming(squashX, { duration: 28, easing: Easing.out(Easing.quad) }),
           withSpring(0, DRAG_RELAX_SPRING),
         );
         deformY.value = withSequence(
-          withTiming(targetY, { duration: 85, easing: Easing.out(Easing.sin) }),
+          withTiming(bulgeY, { duration: 28, easing: Easing.out(Easing.quad) }),
+          withSpring(0, DRAG_RELAX_SPRING),
+        );
+      } else {
+        const speed = Math.abs(smoothedVel);
+        if (speed > 25) {
+          moveDir.value = smoothedVel >= 0 ? 1 : -1;
+        }
+        // Nonlinear speed curve: gentle at slow scrubs, dramatically stretchy on fast whips.
+        // Fast 24ms tracking ensures back-to-back touch frames reach the real speed target
+        // immediately, then auto-relax back to round when the finger pauses.
+        const frac = Math.min(1, Math.pow(speed / DRAG_STRETCH_VELOCITY_PX, 0.78));
+        const liftBoost = 1 + 0.32 * lift.value;
+        const targetX = frac * DRAG_MAX_X * liftBoost;
+        const targetY = -frac * DRAG_MAX_Y * liftBoost;
+        deformX.value = withSequence(
+          withTiming(targetX, { duration: 24, easing: Easing.out(Easing.quad) }),
+          withSpring(0, DRAG_RELAX_SPRING),
+        );
+        deformY.value = withSequence(
+          withTiming(targetY, { duration: 24, easing: Easing.out(Easing.quad) }),
           withSpring(0, DRAG_RELAX_SPRING),
         );
       }
@@ -762,7 +790,6 @@ export function LiquidNavbar({
             <Animated.View style={[styles.iconRow, { zIndex: 3 }]} pointerEvents="none">
               <IconRow
                 tabs={tabs}
-                initialSelectedIndex={initialSelectedRef.current}
                 dropletPos={dropletPos}
                 labelFraction={labelFraction}
                 iconActive={iconActive}
@@ -890,6 +917,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  iconBox: {
+    width: ICON_DP,
+    height: ICON_DP,
+  },
   labelWrap: {
     alignItems: 'center',
     justifyContent: 'center',
@@ -901,6 +932,13 @@ const styles = StyleSheet.create({
     lineHeight: 14,
     includeFontPadding: false,
     textAlignVertical: 'center',
+  },
+  labelOverlay: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    top: 0,
+    textAlign: 'center',
   },
   dropletOverlay: {
     position: 'absolute',

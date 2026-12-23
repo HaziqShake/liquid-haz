@@ -28,13 +28,13 @@ const TABS: LiquidTabItem[] = [
 ];
 
 const CARDS = [
-  { title: 'City Night', body: 'Neon city at night. Vivid lights glow right through the translucent pill.' },
-  { title: 'Mountain Lake', body: 'Orange sunset reflection in the river, right behind the bar.' },
-  { title: 'Night Peaks', body: 'Dark scene, bright stars and a snowy peak above the bar.' },
-  { title: 'Ocean Wave', body: 'High-frequency water texture under the bar.' },
+  { title: 'Vivid Aurora', body: 'Rich mesh gradient with electric indigo, magenta, cyan, and gold right behind the glass.' },
+  { title: 'Light UI', body: 'Bright white app canvas with a hairline grid — the toughest test for light-mode glass and outline.' },
+  { title: 'OLED Dark', body: 'Near-black obsidian with thin glowing arcs slicing straight behind the floating bar.' },
+  { title: 'Editorial Feed', body: 'Sharp typography, color blocks, and bold stripes to stress-test blur and refraction.' },
   { title: 'Live Blur', body: 'The bar blurs whatever is behind it, live, as the list scrolls.' },
   { title: 'Refraction', body: 'The background bends coherently at the glass rim with zero rainbow fringe.' },
-  { title: 'The Droplet', body: 'A luminous glass capsule sitting behind the active tab. Hold to enlarge it cleanly in place while its blur and veil clear.' },
+  { title: 'The Droplet', body: 'Hold to lift the crystal lens. Whip it faster left or right to watch it squash and stretch like water.' },
   { title: 'Drag the Bar', body: 'Press and drag across the bar. The droplet follows your finger with continuous proximity fade across icons.' },
   { title: 'Tap a Tab', body: 'A tap glides the droplet on a UIKit-measured spring with asymmetric squish-and-stretch, matching the hold-to-expand pulse.' },
   { title: 'Scroll to Shrink', body: 'Scroll down to collapse labels and shrink the bar. Scroll up to bring them back.' },
@@ -100,9 +100,10 @@ export function DemoScreen(): React.JSX.Element {
   });
 
   const background = findBackground(backgroundId) ?? BACKGROUNDS[0];
+  const isLight = settings.mode === 'light';
 
   return (
-    <View style={styles.root}>
+    <View style={[styles.root, isLight && styles.rootLight]}>
       <View style={styles.target}>
         <Image source={background.source} style={StyleSheet.absoluteFill} resizeMode="cover" />
         <Animated.ScrollView
@@ -114,23 +115,29 @@ export function DemoScreen(): React.JSX.Element {
             { paddingTop: insets.top + 24, paddingBottom: 140 },
           ]}
         >
-          <Text style={styles.title}>Liquid Navbar</Text>
-          <Text style={styles.subtitle}>iOS 26-inspired liquid glass navbar</Text>
+          <Text style={[styles.title, isLight && styles.titleLight]}>Liquid Navbar</Text>
+          <Text style={[styles.subtitle, isLight && styles.subtitleLight]}>
+            iOS 26-inspired liquid glass navbar
+          </Text>
           {CARDS.map((card) => (
-            <View key={card.title} style={styles.card}>
-              <Text style={styles.cardTitle}>{card.title}</Text>
-              <Text style={styles.cardBody}>{card.body}</Text>
+            <View key={card.title} style={[styles.card, isLight && styles.cardLight]}>
+              <Text style={[styles.cardTitle, isLight && styles.cardTitleLight]}>{card.title}</Text>
+              <Text style={[styles.cardBody, isLight && styles.cardBodyLight]}>{card.body}</Text>
             </View>
           ))}
         </Animated.ScrollView>
       </View>
 
       <Pressable
-        style={[styles.settingsButton, { top: insets.top + 12 }]}
+        style={[
+          styles.settingsButton,
+          isLight && styles.settingsButtonLight,
+          { top: insets.top + 12 },
+        ]}
         onPress={() => setShowSettings((v) => !v)}
         hitSlop={8}
       >
-        <Gear size={22} color="#FFFFFF" weight="regular" />
+        <Gear size={22} color={isLight ? '#111111' : '#FFFFFF'} weight="regular" />
       </Pressable>
 
       <LiquidNavbar
@@ -180,6 +187,9 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: '#0F0F0F',
   },
+  rootLight: {
+    backgroundColor: '#F3F4F6',
+  },
   target: {
     flex: 1,
   },
@@ -191,6 +201,9 @@ const styles = StyleSheet.create({
     fontSize: 28,
     color: '#FFFFFF',
   },
+  titleLight: {
+    color: '#111827',
+  },
   subtitle: {
     fontFamily: 'Inter-Regular',
     fontSize: 15,
@@ -198,16 +211,27 @@ const styles = StyleSheet.create({
     marginTop: 6,
     marginBottom: 20,
   },
+  subtitleLight: {
+    color: 'rgba(17,24,39,0.72)',
+  },
   card: {
     backgroundColor: 'rgba(15,15,17,0.52)',
     borderRadius: 18,
     padding: 16,
     marginBottom: 12,
   },
+  cardLight: {
+    backgroundColor: 'rgba(255,255,255,0.76)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(0,0,0,0.08)',
+  },
   cardTitle: {
     fontFamily: 'Inter-Medium',
     fontSize: 17,
     color: '#FFFFFF',
+  },
+  cardTitleLight: {
+    color: '#111827',
   },
   cardBody: {
     fontFamily: 'Inter-Regular',
@@ -215,6 +239,9 @@ const styles = StyleSheet.create({
     lineHeight: 20,
     color: 'rgba(255,255,255,0.78)',
     marginTop: 6,
+  },
+  cardBodyLight: {
+    color: 'rgba(17,24,39,0.72)',
   },
   settingsButton: {
     position: 'absolute',
@@ -226,5 +253,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     zIndex: 20,
+  },
+  settingsButtonLight: {
+    backgroundColor: 'rgba(255,255,255,0.82)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(0,0,0,0.10)',
   },
 });

@@ -6,107 +6,86 @@ export interface DemoBackground {
   caption: string;
   kind: 'image';
   source: ImageSourcePropType;
-  /** Dominant / accent colour of the photo (hex). The glass reacts with
-   *  the colour around it: the edge light is tinted with this accent
-   *  instead of always being white, so the rim picks up the ambient
-   *  colour of the scene (the green glow in Haziq's screenshot). */
+  /** Dominant / accent colour of the scene (hex). Tints the bar's ambient edge glow. */
   accent: string;
 }
 
 /**
- * Backgrounds for the demo. Photos only, no flat colours and no gradients.
- * The glass gets its colours from the background, so a flat colour or a
- * smooth gradient gives it nothing to bend and it nearly disappears.
- *
- * The photos are stock Unsplash images, cropped to portrait 1080x2400
- * (phone aspect) so the bar sits over real detail and colour at the bottom
- * of the frame, where the navbar lives. That bottom band is what the glass
- * bends. The set is chosen to judge the glass: sharp detail and strong
- * colour for refraction, a dark and a light scene so both navbar modes can
- * be tested, and high-frequency texture for the blur.
- *
- * BUILD 15 (17 Nov 2026): city-night is the DEFAULT (first in this
- * array — DemoScreen defaults to BACKGROUNDS[0].id and the settings
- * chips render from the same array, so reordering is the whole
- * change). Bottom-band mean luminance where the bar sits: city-night
- * 75, dark with vivid lights — the best single showcase for dark
- * mode and the edge glow. mountain-lake (the old default, 133, mid
- * warm) stays second. night-peaks (22, near-black) is the worst
- * under the bar; architecture (135) is the best for judging
- * refraction. No new image was added: city-night already fits.
+ * Curated all-environment test backgrounds (1080x1920 portrait) designed to
+ * stress-test Liquid Glass optics across every real-world lighting condition:
+ * - Vivid Aurora (default): rich saturated mesh gradient for translucency & vibrancy
+ * - Light UI: pure bright white page + hairline grid (hardest Light Mode test)
+ * - OLED: pitch-black obsidian with glowing arcs (hardest Dark Mode test)
+ * - Feed: sharp high-contrast cards, typography & color stripes (blur & legibility)
+ * - Neon: dark rain-slicked street with vivid bokeh lights (caustics & specular)
+ * - Alpine: bright sunlit snow & turquoise lake (outdoor Light Mode photo)
+ * - Prism: razor-sharp diagonal architectural stripes (meniscus edge refraction)
+ * - Coast: balanced golden-hour ocean waves & warm cliffs (mid-tone dual color)
  */
 export const BACKGROUNDS: DemoBackground[] = [
   {
-    id: 'city-night',
-    label: 'City',
-    caption: 'Neon city at night. Dark scene with vivid coloured lights for the edge glow.',
+    id: 'vivid-aurora',
+    label: 'Aurora',
+    caption: 'Vivid liquid mesh gradient. Showcases translucency, vibrancy, and edge glow.',
     kind: 'image',
-    source: require('../../assets/backgrounds/city-night.jpg'),
+    source: require('../../assets/backgrounds/vivid-aurora.jpg'),
     accent: '#A855F7',
   },
   {
-    id: 'mountain-lake',
-    label: 'Lake',
-    caption: 'Mountain lake. Orange sunset reflection in the river, right behind the bar.',
+    id: 'daylight-white',
+    label: 'Light UI',
+    caption: 'Pure white app surface with hairline grid. Stress-tests light-mode outline and platter.',
     kind: 'image',
-    source: require('../../assets/backgrounds/mountain-lake.jpg'),
-    accent: '#EA580C',
+    source: require('../../assets/backgrounds/daylight-white.jpg'),
+    accent: '#3B82F6',
   },
   {
-    id: 'night-peaks',
-    label: 'Night',
-    caption: 'Night peaks. Dark scene, bright stars and a snowy peak above the bar.',
+    id: 'oled-dark',
+    label: 'OLED',
+    caption: 'Near-black OLED obsidian with thin glowing blue arcs slicing behind the bar.',
     kind: 'image',
-    source: require('../../assets/backgrounds/night-peaks.jpg'),
-    accent: '#93C5FD',
+    source: require('../../assets/backgrounds/oled-dark.jpg'),
+    accent: '#60A5FA',
   },
   {
-    id: 'ocean-wave',
-    label: 'Ocean',
-    caption: 'Ocean wave. High-frequency water texture under the bar.',
+    id: 'editorial-feed',
+    label: 'Feed',
+    caption: 'Sharp typography, color blocks, and bold stripes to judge blur and readability.',
     kind: 'image',
-    source: require('../../assets/backgrounds/ocean-wave.jpg'),
-    accent: '#06B6D4',
+    source: require('../../assets/backgrounds/editorial-feed.jpg'),
+    accent: '#0EA5E9',
   },
   {
-    id: 'foggy-hills',
-    label: 'Hills',
-    caption: 'Foggy hills. Green valley and the road run right under the bar.',
+    id: 'neon-night',
+    label: 'Neon',
+    caption: 'Rain-slicked night alley with vibrant magenta, cyan, and amber reflections.',
     kind: 'image',
-    source: require('../../assets/backgrounds/foggy-hills.jpg'),
-    accent: '#22C55E',
-  },
-  {
-    id: 'abstract-paint',
-    label: 'Paint',
-    caption: 'Colourful abstract paint. Strong, saturated colour for refraction and the ambient edge light.',
-    kind: 'image',
-    source: require('../../assets/backgrounds/abstract-paint.jpg'),
+    source: require('../../assets/backgrounds/neon-night.jpg'),
     accent: '#EC4899',
   },
   {
-    id: 'architecture',
-    label: 'Arch',
-    caption: 'Sharp white architecture. Hard edges and straight lines make refraction easy to judge.',
+    id: 'alpine-day',
+    label: 'Alpine',
+    caption: 'Bright sunlit snow peaks and turquoise water for outdoor light-mode testing.',
     kind: 'image',
-    source: require('../../assets/backgrounds/architecture.jpg'),
-    accent: '#64748B',
+    source: require('../../assets/backgrounds/alpine-day.jpg'),
+    accent: '#0284C7',
   },
   {
-    id: 'sunset-field',
-    label: 'Sunset',
-    caption: 'Vivid sunset over a field. Warm orange and red behind the bar.',
+    id: 'geometric-prism',
+    label: 'Prism',
+    caption: 'Razor-sharp diagonal glass lines and stripes to expose meniscus refraction.',
     kind: 'image',
-    source: require('../../assets/backgrounds/sunset-field.jpg'),
-    accent: '#F97316',
+    source: require('../../assets/backgrounds/geometric-prism.jpg'),
+    accent: '#F59E0B',
   },
   {
-    id: 'beach',
-    label: 'Beach',
-    caption: 'Bright beach. A light scene for testing the light navbar mode.',
+    id: 'golden-coast',
+    label: 'Coast',
+    caption: 'Balanced golden-hour waves and warm cliffs for mid-tone adaptive glass.',
     kind: 'image',
-    source: require('../../assets/backgrounds/beach.jpg'),
-    accent: '#0EA5E9',
+    source: require('../../assets/backgrounds/golden-coast.jpg'),
+    accent: '#EA580C',
   },
 ];
 
