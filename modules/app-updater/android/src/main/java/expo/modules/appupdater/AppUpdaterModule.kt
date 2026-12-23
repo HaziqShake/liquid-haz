@@ -1,34 +1,20 @@
 // SPDX-License-Identifier: MIT
 //
-// AppUpdater: the native half of the in-app update flow (build 15).
-// A tiny Expo module, Android only, deliberately separate from the
-// liquid-glass-refraction module so the portable glass unit stays
+// AppUpdater: native Android support for the Anivio-style in-app updater.
+// Deliberately separate from liquid-glass-refraction so the glass module stays
 // dependency-free.
 //
-// Why a native module at all: installing an APK needs (1) the
-// REQUEST_INSTALL_PACKAGES permission (manifest, via app.json),
-// (2) a FileProvider content:// URI — a file:// URI throws
-// FileUriExposedException on Android 7+ — and (3) the package
-// installer intent. expo-intent-launcher can open the
-// unknown-sources settings page but cannot build the FileProvider
-// URI, so the honest path is this small module. It does NOT
-// download anything (expo-file-system does that) and it does NOT
-// decide whether an update exists (src/updates/updateCheck.ts
-// does that against the GitHub Releases API).
-//
-// HARD REQUIREMENT, stated plainly: the install only succeeds if
-// the new APK has the SAME package (com.liquidglass.navbar) and
-// the SAME signing key as the installed build. A signature
-// mismatch fails the install outright. The release keystore lives
-// in GitHub Secrets and CI signs every release build with it (see
-// .github/workflows/android-apk.yml); a debug-signed or
-// differently-signed APK can never update the installed app.
+// Capabilities:
+// - Device ABI list (for choosing the best matching APK release asset)
+// - Persisted updater preferences (channel, ignored release tag) via SharedPreferences
+// - Unknown-sources permission check + settings launcher
+// - Streamed SHA-256 verification (accepts file:// URI or plain path)
+// - FileProvider content:// APK installer intent (in-place upgrade)
 
 package expo.modules.appupdater
 
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -40,18 +26,15 @@ import java.io.FileInputStream
 import java.security.MessageDigest
 
 class AppUpdaterModule : Module() {
-  // The Android Context (the ReactApplicationContext). Expo's
-  // AppContext is NOT a Context: build 15 attempt 1 failed to
-  // compile with every appContext.packageManager / .packageName /
-  // .startActivity as an unresolved reference, and FileProvider
-  // rejected the AppContext argument outright. Use this.
   private val context: Context
     get() = appContext.reactContext
       ?: throw IllegalStateException("React context not available")
 
-  // Converts a file:// URI (returned by Expo FileSystem.documentDirectory)
-  // or a plain filesystem path into a java.io.File. Passing a raw "file://"
-  // string directly to File(path) looks for a literal "file:" directory.
+  private fun prefs() =
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+  // Converts a file:// URI (from Expo FileSystem.documentDirectory / cacheDirectory)
+  // or a plain filesystem path into a java.io.File.
   private fun resolveLocalFile(path: String): File {
     val cleanPath = if (path.startsWith("file://")) {
       Uri.parse(path).path ?: path.removePrefix("file://")
@@ -64,24 +47,42 @@ class AppUpdaterModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("AppUpdater")
 
-    // True when the system will let this app fire the installer
-    // intent directly. False on first run (Android 8+): the user
-    // must allow "install unknown apps" for this package once.
-    // Cheap binder call; a sync Function is fine.
+    Function("getSupportedAbis") {
+      Build.SUPPORTED_ABIS?.toList().orEmpty()
+    }
+
+    Function("getIgnoredTag") {
+      prefs().getString(KEY_IGNORED_TAG, null)
+    }
+
+    Function("setIgnoredTag") { tag: String? ->
+      val editor = prefs().edit()
+      if (tag.isNullOrBlank()) editor.remove(KEY_IGNORED_TAG) else editor.putString(KEY_IGNORED_TAG, tag)
+      editor.apply()
+    }
+
+    Function("getUpdateChannel") {
+      prefs().getString(KEY_UPDATE_CHANNEL, null)
+    }
+
+    Function("setUpdateChannel") { channel: String ->
+      prefs().edit().putString(KEY_UPDATE_CHANNEL, channel).apply()
+    }
+
     Function("canInstall") {
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        context.packageManager.canRequestPackageInstalls()
+        try {
+          context.packageManager.canRequestPackageInstalls()
+        } catch (_: SecurityException) {
+          true
+        }
       } else {
         true
       }
     }
 
-    // Opens Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES for this
-    // package — the system page with the "Allow from this source"
-    // toggle. The TS side shows its own explanation first, then
-    // calls this; when the app returns to the foreground it
-    // re-checks canInstall() and retries.
     Function("openUnknownSourcesSettings") {
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return@Function
       val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
         data = Uri.parse("package:${context.packageName}")
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -89,12 +90,6 @@ class AppUpdaterModule : Module() {
       context.startActivity(intent)
     }
 
-    // Fires the system package installer for the APK at `path`
-    // (accepts either a plain filesystem path or a file:// URI from
-    // expo-file-system). The APK is shared as a
-    // content://<package>.appupdater.fileprovider/... URI with
-    // FLAG_GRANT_READ_URI_PERMISSION, MIME
-    // application/vnd.android.package-archive, action ACTION_VIEW.
     Function("installApk") { path: String ->
       val file = resolveLocalFile(path)
       if (!file.exists()) {
@@ -110,18 +105,12 @@ class AppUpdaterModule : Module() {
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
       }
-      // Fail loudly (not silently) if nothing can handle it: a
-      // missing FileProvider entry or a bad path must surface as
-      // an error in the update modal, not a dead Install button.
       if (intent.resolveActivity(context.packageManager) == null) {
         throw IllegalStateException("No activity can install this APK")
       }
       context.startActivity(intent)
     }
 
-    // SHA-256 of the file at `path`, streamed in 8KB chunks so a
-    // ~37MB APK never sits in memory as a string. Async: hashing
-    // takes ~100-300ms and must not block the JS thread.
     AsyncFunction("sha256File") { path: String ->
       val file = resolveLocalFile(path)
       val digest = MessageDigest.getInstance("SHA-256")
@@ -134,5 +123,11 @@ class AppUpdaterModule : Module() {
       }
       digest.digest().joinToString("") { "%02x".format(it) }
     }
+  }
+
+  companion object {
+    private const val PREFS_NAME = "liquid_haz_updater"
+    private const val KEY_IGNORED_TAG = "ignored_release_tag"
+    private const val KEY_UPDATE_CHANNEL = "update_channel"
   }
 }

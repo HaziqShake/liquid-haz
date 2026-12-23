@@ -149,6 +149,7 @@ export function DemoScreen(): React.JSX.Element {
         onCancelDownload={() => void update.cancelDownload()}
         onInstall={() => void update.install()}
         onOpenInstallSettings={() => void update.openInstallSettings()}
+        onIgnoreVersion={update.ignoreVersion}
         onRetry={update.retry}
         onLater={update.dismiss}
       />
@@ -161,6 +162,8 @@ export function DemoScreen(): React.JSX.Element {
           onBackgroundChange={setBackgroundId}
           onClose={() => setShowSettings(false)}
           localBuild={update.localBuild}
+          channel={update.channel}
+          onChannelChange={update.setChannel}
           updateChecking={update.phase.kind === 'checking'}
           updateUpToDateBuild={
             update.phase.kind === 'up-to-date' ? update.phase.localBuild : null

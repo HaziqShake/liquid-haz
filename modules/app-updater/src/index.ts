@@ -1,25 +1,17 @@
-// TypeScript wrapper for the AppUpdater native module (build 15).
-// Android only: on any other platform these calls throw (the native
-// module does not exist there) — guard usage with Platform.OS ===
-// 'android'. The demo is Android-only, so no fallback is provided.
+// TypeScript wrapper for the AppUpdater native module (Android only).
 
 import { Platform } from 'react-native';
 import { requireNativeModule } from 'expo-modules-core';
 
 type AppUpdaterModuleType = {
-  /** True when the system lets this app fire the installer intent
-   *  directly (Android 8+: the "install unknown apps" toggle for
-   *  this package is on). */
+  getSupportedAbis: () => string[];
+  getIgnoredTag: () => string | null;
+  setIgnoredTag: (tag: string | null) => void;
+  getUpdateChannel: () => string | null;
+  setUpdateChannel: (channel: string) => void;
   canInstall: () => boolean;
-  /** Opens the system "install unknown apps" page for this
-   *  package. */
   openUnknownSourcesSettings: () => void;
-  /** Fires the system package installer for the APK at `path`
-   *  (plain filesystem path or file:// URI). Returns immediately; the
-   *  installer shows its own Install screen. */
   installApk: (path: string) => void;
-  /** SHA-256 hex of the file at `path` (plain path or file:// URI),
-   *  streamed, never held in memory as a string. */
   sha256File: (path: string) => Promise<string>;
 };
 
@@ -33,6 +25,31 @@ function getModule(): AppUpdaterModuleType {
     cachedModule = requireNativeModule<AppUpdaterModuleType>('AppUpdater');
   }
   return cachedModule;
+}
+
+export function getSupportedAbis(): string[] {
+  if (Platform.OS !== 'android') return [];
+  return getModule().getSupportedAbis();
+}
+
+export function getIgnoredTag(): string | null {
+  if (Platform.OS !== 'android') return null;
+  return getModule().getIgnoredTag();
+}
+
+export function setIgnoredTag(tag: string | null): void {
+  if (Platform.OS !== 'android') return;
+  getModule().setIgnoredTag(tag);
+}
+
+export function getUpdateChannel(): string | null {
+  if (Platform.OS !== 'android') return null;
+  return getModule().getUpdateChannel();
+}
+
+export function setUpdateChannel(channel: string): void {
+  if (Platform.OS !== 'android') return;
+  getModule().setUpdateChannel(channel);
 }
 
 export async function canInstall(): Promise<boolean> {

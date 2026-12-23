@@ -8,6 +8,7 @@ import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } fr
 import Slider from '@react-native-community/slider';
 import { BACKGROUNDS } from '../data/backgrounds';
 import type { NavbarSettings } from '../settings/settings';
+import type { UpdateChannel } from '../updates/updateCheck';
 
 interface SettingsSheetProps {
   settings: NavbarSettings;
@@ -16,6 +17,8 @@ interface SettingsSheetProps {
   onBackgroundChange: (id: string) => void;
   onClose: () => void;
   localBuild: number | null;
+  channel: UpdateChannel;
+  onChannelChange: (next: UpdateChannel) => void;
   updateChecking: boolean;
   updateUpToDateBuild: number | null;
   onCheckForUpdates: () => void;
@@ -72,6 +75,8 @@ export function SettingsSheet({
   onBackgroundChange,
   onClose,
   localBuild,
+  channel,
+  onChannelChange,
   updateChecking,
   updateUpToDateBuild,
   onCheckForUpdates,
@@ -171,6 +176,23 @@ export function SettingsSheet({
 
         <Text style={styles.sectionLabel}>App</Text>
         <Row label="Build" value={localBuild !== null ? `Build ${localBuild}` : 'unknown'} />
+        <Text style={[styles.rowLabel, { marginTop: 10, marginBottom: 6 }]}>Update channel</Text>
+        <View style={styles.chips}>
+          {(['stable', 'beta'] as const).map((ch) => {
+            const selected = channel === ch;
+            return (
+              <Pressable
+                key={ch}
+                style={[styles.chip, selected && styles.chipSelected]}
+                onPress={() => onChannelChange(ch)}
+              >
+                <Text style={[styles.chipText, selected && styles.chipTextSelected]}>
+                  {ch === 'stable' ? 'Stable' : 'Beta'}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
         <Pressable style={styles.updateRow} onPress={onCheckForUpdates} disabled={updateChecking}>
           <Text style={styles.rowLabel}>Check for updates</Text>
           <Text style={styles.rowValue}>{updateChecking ? 'Checking…' : 'Check'}</Text>

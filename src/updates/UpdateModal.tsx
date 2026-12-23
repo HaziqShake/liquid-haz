@@ -1,29 +1,22 @@
 /**
- * In-app update prompt (build 15). A custom modal overlay in the
- * same visual language as SettingsSheet (dark panel, rounded 20,
- * above the navbar) — never a browser tab or a GitHub page.
- *
- * STATES (all in this one modal; the hook owns the transitions):
- * - available: "Update available — Build N", release notes, APK
- *   size, [Download update] / [Later]. The size is shown before
- *   the user confirms because ~37MB on mobile data is a real
- *   choice — the Download button IS the confirmation.
- * - downloading: progress bar with %, [Cancel].
- * - downloaded: [Install] / [Later]. The system installer shows
- *   its own Install screen after this; the user taps Install
- *   there and the app is replaced in place.
- * - needs-permission: the unknown-sources toggle is off — an
- *   in-app explanation, [Open settings] / [Later]. Returning
- *   from settings re-checks the toggle automatically (hook).
- * - error: message + [Retry] / [Later].
- *
- * NOT shown here: "you're up to date" (manual check only, as a
- * line in the settings sheet) and anything on a silent launch
- * check with no update (nothing shows at all).
+ * Anivio-style top slide-down update banner with:
+ * - Animated horizontal download progress fill behind the banner content
+ * - "<tag> • <size>" header + status subtitle
+ * - Info icon opening a scrollable Release Notes dialog
+ * - Primary action button (Update / Install / Retry / Cancel) + Skip / Close
+ * - Dedicated Unknown Sources permission dialog before opening Android Settings
  */
 
-import React from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import Animated, {
+  Easing,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from 'react-native-reanimated';
+import { CloudArrowDown, Info, X } from 'phosphor-react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { formatBytes, type ReleaseInfo } from './updateCheck';
 import type { UpdatePhase } from './useAppUpdate';
 
@@ -33,29 +26,9 @@ interface UpdateModalProps {
   onCancelDownload: () => void;
   onInstall: () => void;
   onOpenInstallSettings: () => void;
+  onIgnoreVersion: () => void;
   onRetry: () => void;
   onLater: () => void;
-}
-
-function ModalButton({
-  label,
-  primary,
-  onPress,
-}: {
-  label: string;
-  primary?: boolean;
-  onPress: () => void;
-}): React.JSX.Element {
-  return (
-    <Pressable
-      style={[styles.button, primary ? styles.buttonPrimary : styles.buttonSecondary]}
-      onPress={onPress}
-    >
-      <Text style={[styles.buttonText, primary ? styles.buttonTextPrimary : styles.buttonTextSecondary]}>
-        {label}
-      </Text>
-    </Pressable>
-  );
 }
 
 export function UpdateModal({
@@ -64,184 +37,314 @@ export function UpdateModal({
   onCancelDownload,
   onInstall,
   onOpenInstallSettings,
+  onIgnoreVersion,
   onRetry,
   onLater,
 }: UpdateModalProps): React.JSX.Element | null {
-  if (phase.kind === 'idle' || phase.kind === 'checking' || phase.kind === 'up-to-date') {
-    return null;
-  }
+  const insets = useSafeAreaInsets();
+  const [showNotes, setShowNotes] = useState(false);
 
-  // Every phase that reaches this modal carries a release (the
-  // early return above handles idle / checking / up-to-date).
+  const visible = phase.kind !== 'idle' && phase.kind !== 'checking' && phase.kind !== 'up-to-date';
+  const progressSv = useSharedValue(0);
+
+  useEffect(() => {
+    const target = phase.kind === 'downloading' ? Math.max(0, Math.min(1, phase.progress)) : 0;
+    progressSv.value = withTiming(target, { duration: 180, easing: Easing.out(Easing.cubic) });
+  }, [phase, progressSv]);
+
+  useEffect(() => {
+    if (!visible) setShowNotes(false);
+  }, [visible]);
+
+  const progressFillStyle = useAnimatedStyle(() => ({
+    width: `${progressSv.value * 100}%`,
+  }));
+
+  if (!visible) return null;
+
   const release: ReleaseInfo | null = phase.release;
+  const headerLabel = release
+    ? [release.versionName, release.sizeBytes > 0 ? formatBytes(release.sizeBytes) : null]
+        .filter(Boolean)
+        .join(' • ')
+    : 'Update check failed';
+
+  const subtitle =
+    phase.kind === 'downloading'
+      ? `Downloading ${Math.round(phase.progress * 100)}%…`
+      : phase.kind === 'downloaded'
+        ? 'Ready to install'
+        : phase.kind === 'needs-permission'
+          ? 'Allow installs from this source'
+          : phase.kind === 'error'
+            ? phase.message
+            : 'Update available';
+
+  const primaryLabel =
+    phase.kind === 'downloading'
+      ? 'Cancel'
+      : phase.kind === 'downloaded'
+        ? 'Install'
+        : phase.kind === 'needs-permission'
+          ? 'Allow'
+          : phase.kind === 'error'
+            ? 'Retry'
+            : 'Update';
+
+  const onPrimary =
+    phase.kind === 'downloading'
+      ? onCancelDownload
+      : phase.kind === 'downloaded'
+        ? onInstall
+        : phase.kind === 'needs-permission'
+          ? onOpenInstallSettings
+          : phase.kind === 'error'
+            ? onRetry
+            : onDownload;
 
   return (
-    <View style={styles.overlay} pointerEvents="box-none">
-      <View style={styles.panel}>
-        {phase.kind === 'available' && (
-          <>
-            <Text style={styles.title}>Update available — Build {phase.release.buildNumber}</Text>
-            {phase.release.notes ? (
-              <Text style={styles.notes} numberOfLines={6}>
-                {phase.release.notes}
+    <>
+      <View style={[styles.bannerWrap, { paddingTop: insets.top }]} pointerEvents="box-none">
+        <View style={styles.banner}>
+          {phase.kind === 'downloading' ? (
+            <Animated.View style={[styles.progressFill, progressFillStyle]} />
+          ) : null}
+
+          <View style={styles.bannerRow}>
+            <CloudArrowDown size={22} color="#FFFFFF" weight="regular" />
+
+            <View style={styles.bannerText}>
+              <Text style={styles.bannerTitle} numberOfLines={1}>
+                {headerLabel}
               </Text>
+              <Text
+                style={[styles.bannerSubtitle, phase.kind === 'error' && styles.bannerError]}
+                numberOfLines={2}
+              >
+                {subtitle}
+              </Text>
+            </View>
+
+            {release && release.notes.trim().length > 0 ? (
+              <Pressable onPress={() => setShowNotes(true)} hitSlop={8} style={styles.iconBtn}>
+                <Info size={20} color="#FFFFFF" weight="regular" />
+              </Pressable>
             ) : null}
-            <Text style={styles.meta}>Size: {formatBytes(phase.release.sizeBytes)}</Text>
-            <Text style={styles.meta}>
-              Downloads the full APK and installs it from inside the app. No browser, no GitHub page.
-            </Text>
-            <View style={styles.buttons}>
-              <ModalButton label="Download update" primary onPress={onDownload} />
-              <ModalButton label="Later" onPress={onLater} />
-            </View>
-          </>
-        )}
 
-        {phase.kind === 'downloading' && (
-          <>
-            <Text style={styles.title}>Downloading — Build {phase.release.buildNumber}</Text>
-            <View style={styles.progressTrack}>
-              <View style={[styles.progressFill, { width: `${Math.round(phase.progress * 100)}%` }]} />
-            </View>
-            <Text style={styles.meta}>
-              {Math.round(phase.progress * 100)}% of {formatBytes(phase.release.sizeBytes)}
-            </Text>
-            <View style={styles.buttons}>
-              <ModalButton label="Cancel" onPress={onCancelDownload} />
-            </View>
-          </>
-        )}
+            <Pressable
+              style={[styles.actionBtn, phase.kind === 'downloading' && styles.actionBtnSecondary]}
+              onPress={onPrimary}
+            >
+              <Text
+                style={[
+                  styles.actionBtnText,
+                  phase.kind === 'downloading' && styles.actionBtnTextSecondary,
+                ]}
+              >
+                {primaryLabel}
+              </Text>
+            </Pressable>
 
-        {phase.kind === 'downloaded' && (
-          <>
-            <Text style={styles.title}>Download complete — Build {phase.release.buildNumber}</Text>
-            <Text style={styles.meta}>
-              The system installer will open next. Tap Install there and the app is replaced in place —
-              same app, same data, new build.
-            </Text>
-            <View style={styles.buttons}>
-              <ModalButton label="Install" primary onPress={onInstall} />
-              <ModalButton label="Later" onPress={onLater} />
-            </View>
-          </>
-        )}
-
-        {phase.kind === 'needs-permission' && (
-          <>
-            <Text style={styles.title}>Allow this app to install updates</Text>
-            <Text style={styles.meta}>
-              Android blocks installs from inside apps until you allow it once for this app. Open
-              settings, turn on “Allow from this source”, then come back — the Install button will be
-              waiting.
-            </Text>
-            <View style={styles.buttons}>
-              <ModalButton label="Open settings" primary onPress={onOpenInstallSettings} />
-              <ModalButton label="Later" onPress={onLater} />
-            </View>
-          </>
-        )}
-
-        {phase.kind === 'error' && (
-          <>
-            <Text style={styles.title}>Update failed</Text>
-            <Text style={styles.meta}>{phase.message}</Text>
-            {release ? (
-              <Text style={styles.meta}>Build {release.buildNumber} is still available.</Text>
+            {phase.kind !== 'downloading' ? (
+              <Pressable onPress={release ? onIgnoreVersion : onLater} hitSlop={8} style={styles.iconBtn}>
+                <X size={18} color="#FFFFFF" weight="regular" />
+              </Pressable>
             ) : null}
-            <View style={styles.buttons}>
-              <ModalButton label="Retry" primary onPress={onRetry} />
-              <ModalButton label="Later" onPress={onLater} />
-            </View>
-          </>
-        )}
+          </View>
+        </View>
       </View>
-    </View>
+
+      {showNotes && release ? (
+        <View style={styles.dialogOverlay}>
+          <View style={styles.dialog}>
+            <View style={styles.dialogHeader}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.dialogTitle}>Release notes</Text>
+                <Text style={styles.dialogSubtitle} numberOfLines={1}>
+                  {release.title}
+                </Text>
+              </View>
+              <Pressable onPress={() => setShowNotes(false)} hitSlop={8} style={styles.iconBtn}>
+                <X size={20} color="#FFFFFF" weight="regular" />
+              </Pressable>
+            </View>
+            <ScrollView style={styles.notesScroll} showsVerticalScrollIndicator={false}>
+              <Text style={styles.notesBody}>
+                {release.notes.trim() || 'No release notes provided.'}
+              </Text>
+            </ScrollView>
+            <View style={styles.dialogButtons}>
+              <Pressable style={styles.dialogSecondaryBtn} onPress={onIgnoreVersion}>
+                <Text style={styles.dialogSecondaryText}>Skip version</Text>
+              </Pressable>
+              <Pressable style={styles.dialogPrimaryBtn} onPress={() => { setShowNotes(false); onDownload(); }}>
+                <Text style={styles.dialogPrimaryText}>Update</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      ) : null}
+
+      {phase.kind === 'needs-permission' ? (
+        <View style={styles.dialogOverlay}>
+          <View style={styles.dialog}>
+            <Text style={styles.dialogTitle}>Allow app installs</Text>
+            <Text style={styles.notesBody}>
+              Android requires permission once to install updates from inside this app. Open Settings,
+              turn on “Allow from this source”, and come back — the installer will resume automatically.
+            </Text>
+            <View style={styles.dialogButtons}>
+              <Pressable style={styles.dialogSecondaryBtn} onPress={onLater}>
+                <Text style={styles.dialogSecondaryText}>Later</Text>
+              </Pressable>
+              <Pressable style={styles.dialogPrimaryBtn} onPress={onOpenInstallSettings}>
+                <Text style={styles.dialogPrimaryText}>Continue</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      ) : null}
+    </>
   );
 }
 
 const styles = StyleSheet.create({
-  // Same placement language as SettingsSheet (absolute panel above
-  // the navbar), but a higher zIndex so it sits above the sheet
-  // itself when both are open (a manual check from settings can
-  // raise it). pointerEvents box-none on the overlay so the dim
-  // area does not swallow touches meant for nothing — the panel
-  // itself takes touches; there is nothing behind it to reach
-  // while an update is pending.
-  overlay: {
+  bannerWrap: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    top: 0,
+    zIndex: 30,
+  },
+  banner: {
+    marginHorizontal: 12,
+    marginTop: 8,
+    backgroundColor: 'rgba(22,22,26,0.95)',
+    borderRadius: 16,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.14)',
+  },
+  progressFill: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    bottom: 0,
+    backgroundColor: 'rgba(255,255,255,0.16)',
+  },
+  bannerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    gap: 10,
+  },
+  bannerText: {
+    flex: 1,
+    gap: 2,
+  },
+  bannerTitle: {
+    fontFamily: 'Inter-Medium',
+    fontSize: 15,
+    color: '#FFFFFF',
+  },
+  bannerSubtitle: {
+    fontFamily: 'Inter-Regular',
+    fontSize: 12,
+    color: 'rgba(255,255,255,0.72)',
+  },
+  bannerError: {
+    color: '#FCA5A5',
+  },
+  iconBtn: {
+    padding: 4,
+  },
+  actionBtn: {
+    backgroundColor: '#FFFFFF',
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 999,
+  },
+  actionBtnSecondary: {
+    backgroundColor: 'rgba(255,255,255,0.16)',
+  },
+  actionBtnText: {
+    fontFamily: 'Inter-Medium',
+    fontSize: 13,
+    color: '#111111',
+  },
+  actionBtnTextSecondary: {
+    color: '#FFFFFF',
+  },
+  dialogOverlay: {
     position: 'absolute',
     left: 0,
     right: 0,
     top: 0,
     bottom: 0,
+    backgroundColor: 'rgba(0,0,0,0.55)',
+    justifyContent: 'center',
+    paddingHorizontal: 20,
+    zIndex: 40,
+  },
+  dialog: {
+    backgroundColor: 'rgba(24,24,28,0.98)',
+    borderRadius: 24,
+    padding: 20,
+    gap: 14,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.12)',
+  },
+  dialogHeader: {
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'flex-end',
-    zIndex: 30,
+    gap: 10,
   },
-  panel: {
-    left: 16,
-    right: 16,
-    marginHorizontal: 16,
-    marginBottom: 100,
-    backgroundColor: 'rgba(20,20,22,0.95)',
-    borderRadius: 20,
-    padding: 16,
-  },
-  title: {
+  dialogTitle: {
     fontFamily: 'Inter-Medium',
-    fontSize: 17,
+    fontSize: 18,
     color: '#FFFFFF',
   },
-  notes: {
+  dialogSubtitle: {
+    fontFamily: 'Inter-Regular',
+    fontSize: 13,
+    color: 'rgba(255,255,255,0.65)',
+    marginTop: 2,
+  },
+  notesScroll: {
+    maxHeight: 280,
+  },
+  notesBody: {
     fontFamily: 'Inter-Regular',
     fontSize: 14,
     lineHeight: 20,
-    color: 'rgba(255,255,255,0.75)',
-    marginTop: 10,
+    color: 'rgba(255,255,255,0.82)',
   },
-  meta: {
-    fontFamily: 'Inter-Regular',
-    fontSize: 14,
-    lineHeight: 20,
-    color: 'rgba(255,255,255,0.75)',
-    marginTop: 10,
-  },
-  progressTrack: {
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: 'rgba(255,255,255,0.15)',
-    marginTop: 14,
-    overflow: 'hidden',
-  },
-  progressFill: {
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: '#FFFFFF',
-  },
-  buttons: {
+  dialogButtons: {
     flexDirection: 'row',
-    gap: 8,
-    marginTop: 16,
+    gap: 10,
+    justifyContent: 'flex-end',
   },
-  button: {
-    flex: 1,
-    paddingVertical: 12,
-    borderRadius: 999,
-    alignItems: 'center',
-  },
-  buttonPrimary: {
+  dialogPrimaryBtn: {
     backgroundColor: '#FFFFFF',
+    paddingHorizontal: 18,
+    paddingVertical: 10,
+    borderRadius: 999,
   },
-  buttonSecondary: {
-    backgroundColor: 'rgba(255,255,255,0.12)',
+  dialogSecondaryBtn: {
+    backgroundColor: 'rgba(255,255,255,0.14)',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 999,
   },
-  buttonText: {
+  dialogPrimaryText: {
     fontFamily: 'Inter-Medium',
-    fontSize: 15,
-  },
-  buttonTextPrimary: {
+    fontSize: 14,
     color: '#111111',
   },
-  buttonTextSecondary: {
-    color: 'rgba(255,255,255,0.85)',
+  dialogSecondaryText: {
+    fontFamily: 'Inter-Medium',
+    fontSize: 14,
+    color: '#FFFFFF',
   },
 });

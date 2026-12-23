@@ -1,68 +1,53 @@
 /**
- * In-app update check (build 15): is there a newer build on GitHub
- * Releases, and where do we download it from.
- *
- * SOURCE OF TRUTH. One GitHub Release per build, tag `build-<N>`
- * where N is a monotonically increasing integer. The SAME integer
- * lives in three places and they must all agree: the app.json
- * android.versionCode (N for this build), the release tag, and the
- * in-app displayed build number (read at runtime from
- * expo-application's nativeBuildVersion, which IS the versionCode
- * on Android — never a hardcoded constant in this file). The
- * marketing version stays 1.0.0; only the build number is compared.
- *
- * WHY NOT expo-updates: it delivers OTA JS only, and every build
- * here changes native code (the Kotlin glass module, and now the
- * AppUpdater module), so a full APK is required.
- *
- * CHECK. GET https://api.github.com/repos/HaziqShake/liquid-haz/
- * releases/latest, unauthenticated (60 req/hr per IP — the app
- * checks once per launch plus on manual tap, so this is plenty).
- * Parse tag_name -> N and the app-release.apk asset's
- * browser_download_url + size. Update iff remote N > local N.
- * Any failure (offline, API down, unexpected shape) returns null
- * and the caller fails SILENT — a launch check never shows an
- * error, and a manual check reports "couldn't check" only in the
- * settings row, never as a modal.
- *
- * SHA-256. CI publishes app-release.apk.sha256 alongside the APK.
- * If that asset exists in the release, its content is fetched
- * (browser_download_url, plain text "<sha256>  app-release.apk")
- * and returned so the download can be verified before install.
- * It is optional: a missing/invalid sha means size-only
- * verification (the hard minimum).
+ * In-app update check modeled after mdtahseen7/Anivio's AppUpdater:
+ * - Queries `releases?per_page=20` and filters by update channel (stable/beta)
+ * - Selects the best matching APK asset using device ABIs (`Build.SUPPORTED_ABIS`)
+ * - Picks up the optional `<apk>.sha256` sidecar for streamed SHA-256 verification
+ * - Compares numeric build numbers (`build-<N>` vs `Application.nativeBuildVersion`)
  */
 
 import * as Application from 'expo-application';
+import { getSupportedAbis } from 'app-updater';
 
 export const UPDATE_REPO = 'HaziqShake/liquid-haz';
-export const UPDATE_APK_ASSET = 'app-release.apk';
-export const UPDATE_SHA_ASSET = 'app-release.apk.sha256';
-/** Filename of the downloaded APK inside the app-private files
- *  dir (expo-file-system documentDirectory). App-private storage
- *  needs no storage permission on modern Android. */
 export const UPDATE_FILE_NAME = 'liquid-haz-update.apk';
 
+export type UpdateChannel = 'stable' | 'beta';
+
 export interface ReleaseInfo {
-  /** Remote build number N, from the release tag `build-<N>`. */
+  /** Remote build number N, from tag `build-<N>`. */
   buildNumber: number;
-  /** Release tag, e.g. "build-15". */
+  /** Release tag, e.g. "build-18". */
   versionName: string;
-  /** Release body (notes), as published. May be empty. */
+  /** Display title (release name or tag). */
+  title: string;
+  /** Release notes body. */
   notes: string;
-  /** Direct download URL of the app-release.apk asset. */
+  /** Selected APK asset name. */
+  assetName: string;
+  /** Direct download URL of the selected APK asset. */
   downloadUrl: string;
-  /** Asset size in bytes (0 when the API did not report one). */
+  /** Asset size in bytes (0 when omitted by API). */
   sizeBytes: number;
-  /** Lowercase hex SHA-256 from the .sha256 asset, or null when
-   *  the release has no usable .sha256 asset. */
+  /** Lowercase hex SHA-256 from sidecar `.sha256` asset, or null. */
   sha256: string | null;
+  /** Whether the release is marked as a prerelease. */
+  prerelease: boolean;
 }
 
-/** Local build number: expo-application nativeBuildVersion, which
- *  is the Android versionCode (set from app.json). Null when the
- *  value is missing or not a number (never happens on a real
- *  build, but the check must fail silent rather than crash). */
+const PREVIEW_TAG_RE = /(alpha|beta|preview|(?:^|[.\-_])rc(?:[.\-_0-9]|$))/i;
+
+/** Mirrors Anivio's `isReleaseInUpdateChannel`. */
+export function isReleaseInUpdateChannel(
+  channel: UpdateChannel,
+  draft: boolean,
+  prerelease: boolean,
+  tag: string,
+): boolean {
+  if (draft) return false;
+  return channel === 'beta' || (!prerelease && !PREVIEW_TAG_RE.test(tag));
+}
+
 export function localBuildNumber(): number | null {
   const raw = Application.nativeBuildVersion;
   if (!raw) return null;
@@ -74,30 +59,87 @@ type ReleaseAsset = {
   name?: unknown;
   browser_download_url?: unknown;
   size?: unknown;
+  content_type?: unknown;
 };
 
-/** Fetch the latest release from the GitHub API. Returns null on
- *  ANY failure or unexpected shape — the caller treats null as
- *  "could not check", never as "no update". */
-export async function fetchLatestRelease(): Promise<ReleaseInfo | null> {
+type ReleaseDto = {
+  tag_name?: unknown;
+  name?: unknown;
+  body?: unknown;
+  draft?: unknown;
+  prerelease?: unknown;
+  assets?: unknown;
+};
+
+/** Mirrors Anivio's `chooseBestApkAsset`: ABI match → universal/all → first APK. */
+export function chooseBestApkAsset(
+  assets: ReleaseAsset[],
+  supportedAbis: string[],
+): { name: string; browser_download_url: string; size: number } | null {
+  const apks = assets.filter(
+    (a): a is { name: string; browser_download_url: string; size?: unknown } =>
+      typeof a.name === 'string' &&
+      typeof a.browser_download_url === 'string' &&
+      (a.name.toLowerCase().endsWith('.apk') ||
+        a.content_type === 'application/vnd.android.package-archive'),
+  );
+  if (apks.length === 0) return null;
+
+  let chosen = apks[0];
+  if (apks.length > 1) {
+    const abiMatch = supportedAbis
+      .map((abi) => apks.find((a) => a.name.toLowerCase().includes(abi.toLowerCase())))
+      .find(Boolean);
+    const universalMatch = apks.find((a) => {
+      const n = a.name.toLowerCase();
+      return n.includes('universal') || n.includes('all');
+    });
+    chosen = abiMatch ?? universalMatch ?? apks[0];
+  }
+
+  return {
+    name: chosen.name,
+    browser_download_url: chosen.browser_download_url,
+    size: typeof chosen.size === 'number' ? chosen.size : 0,
+  };
+}
+
+function parseBuildNumber(tag: string): number | null {
+  const match = /^build-(\d+)$/i.exec(tag.trim());
+  if (!match) return null;
+  const n = parseInt(match[1], 10);
+  return Number.isFinite(n) ? n : null;
+}
+
+export async function fetchLatestRelease(channel: UpdateChannel = 'stable'): Promise<ReleaseInfo | null> {
   try {
     const res = await fetch(
-      `https://api.github.com/repos/${UPDATE_REPO}/releases/latest`,
+      `https://api.github.com/repos/${UPDATE_REPO}/releases?per_page=20`,
       { headers: { Accept: 'application/vnd.github+json' } },
     );
     if (!res.ok) return null;
-    const json: {
-      tag_name?: unknown;
-      body?: unknown;
-      assets?: unknown;
-    } = await res.json();
-    const tag = typeof json.tag_name === 'string' ? json.tag_name : '';
-    const match = /^build-(\d+)$/.exec(tag);
-    if (!match) return null;
-    const assets: ReleaseAsset[] = Array.isArray(json.assets) ? json.assets : [];
-    const apk = assets.find((a) => a.name === UPDATE_APK_ASSET);
-    if (!apk || typeof apk.browser_download_url !== 'string') return null;
-    const shaAsset = assets.find((a) => a.name === UPDATE_SHA_ASSET);
+    const list: unknown = await res.json();
+    if (!Array.isArray(list)) return null;
+
+    const release = (list as ReleaseDto[]).find((r) => {
+      const tag = typeof r.tag_name === 'string' ? r.tag_name : '';
+      return isReleaseInUpdateChannel(channel, Boolean(r.draft), Boolean(r.prerelease), tag);
+    });
+    if (!release) return null;
+
+    const tag = typeof release.tag_name === 'string' ? release.tag_name : '';
+    const buildNumber = parseBuildNumber(tag);
+    if (buildNumber === null) return null;
+
+    const assets: ReleaseAsset[] = Array.isArray(release.assets) ? release.assets : [];
+    const apk = chooseBestApkAsset(assets, getSupportedAbis());
+    if (!apk) return null;
+
+    const shaAsset = assets.find(
+      (a) =>
+        typeof a.name === 'string' &&
+        (a.name === `${apk.name}.sha256` || a.name === 'app-release.apk.sha256'),
+    );
     let sha256: string | null = null;
     if (shaAsset && typeof shaAsset.browser_download_url === 'string') {
       try {
@@ -108,17 +150,20 @@ export async function fetchLatestRelease(): Promise<ReleaseInfo | null> {
           if (/^[0-9a-f]{64}$/i.test(token)) sha256 = token.toLowerCase();
         }
       } catch {
-        // SHA is optional; a failed fetch just means size-only
-        // verification. Never fail the whole check over it.
+        // Optional sidecar: fall back to exact byte-size check.
       }
     }
+
     return {
-      buildNumber: parseInt(match[1], 10),
+      buildNumber,
       versionName: tag,
-      notes: typeof json.body === 'string' ? json.body : '',
+      title: typeof release.name === 'string' && release.name.trim() ? release.name.trim() : tag,
+      notes: typeof release.body === 'string' ? release.body : '',
+      assetName: apk.name,
       downloadUrl: apk.browser_download_url,
-      sizeBytes: typeof apk.size === 'number' ? apk.size : 0,
+      sizeBytes: apk.size,
       sha256,
+      prerelease: Boolean(release.prerelease),
     };
   } catch {
     return null;
@@ -128,17 +173,11 @@ export async function fetchLatestRelease(): Promise<ReleaseInfo | null> {
 export type UpdateCheckResult =
   | { status: 'available'; release: ReleaseInfo }
   | { status: 'up-to-date'; localBuild: number }
-  /** Check failed (offline / API unreachable / no local build
-   *  number). The caller stays silent on launch; the manual check
-   *  reports it in the settings row only. */
   | { status: 'unknown' };
 
-/** Compare local vs remote build numbers. Update iff remote N >
- *  local N — numeric comparison, never string comparison
- *  ("build-9" < "build-15" numerically but not lexicographically). */
-export async function checkForUpdate(): Promise<UpdateCheckResult> {
+export async function checkForUpdate(channel: UpdateChannel = 'stable'): Promise<UpdateCheckResult> {
   const local = localBuildNumber();
-  const release = await fetchLatestRelease();
+  const release = await fetchLatestRelease(channel);
   if (local === null || release === null) return { status: 'unknown' };
   if (release.buildNumber > local) return { status: 'available', release };
   return { status: 'up-to-date', localBuild: local };
