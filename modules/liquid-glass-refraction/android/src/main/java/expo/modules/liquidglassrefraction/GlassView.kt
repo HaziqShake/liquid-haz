@@ -573,48 +573,75 @@ half4 main(float2 position) {
     float rimBR = clamp(dot(n2, brDir), 0.0, 1.0);
 
     // Droplet (held/dragged): crystal-clear water-droplet meniscus — neutral
-    // whisper-thin white Fresnel edge, subtle inner dark refraction crease for
-    // 3D depth, soft top specular lip, and zero opaque accent haze.
+    // whisper-thin white Fresnel edge, subtle inner dark refraction crease +
+    // rounded-end shade (GlassLensBlend-inspired), soft top specular lip, and
+    // luminous lift in light mode so dark icons stay legible over dark scenes.
     if (isDroplet > 0.5) {
         half3 dropTr = mix(baseSample, refracted, bend);
         half dropLum = dot(dropTr, half3(0.2126, 0.7152, 0.0722));
         half3 dropVib = clamp(mix(half3(dropLum), dropTr, 1.18), 0.0, 1.0);
-        half3 dropSurf = mix(dropVib, half3(1.0), 0.06);
+        half dropWhite = mix(0.06, 0.40, lightMode);
+        half3 dropSurf = mix(dropVib, half3(1.0), dropWhite);
 
         float diagD = 0.24 + 0.76 * max(
             pow(max(rimTL, 0.0001), 1.6),
             pow(max(rimBR, 0.0001), 2.0) * 0.82
         );
         float cDist = (depth - 2.2) / 1.4;
-        float crease = exp(-(cDist * cDist)) * 0.14 * (1.0 - 0.5 * lightMode);
+        float crease = exp(-(cDist * cDist)) * mix(0.14, 0.11, lightMode);
+        float endShade = exp(-depth / 8.0) * abs(n2.x) * 0.05;
         float hDistD = depth / 0.65;
         float hairD = exp(-(hDistD * hDistD));
         float softLip = exp(-depth * 0.35) * max(-n2.y, rimBR * 0.5);
-        half3 dropColor = dropSurf - half3(crease) + half3(softLip * 0.10 + hairD * diagD * 0.58);
+        half3 dropColor = dropSurf - half3(crease + endShade)
+            + half3(softLip * 0.10 + hairD * diagD * mix(0.58, 0.44, lightMode));
         return half4(clamp(dropColor, 0.0, 1.0) * coverage, coverage);
     }
 
-    // Outer bar: frosted-clear iOS 26 Liquid Glass with vibrancy, continuous
+    // Outer bar: frosted-clear iOS 26/27 Liquid Glass with vibrancy, continuous
     // hairline Fresnel rim, dual-corner specular lips, and subtle scene caustic.
     half3 transmitted = mix(baseSample, refracted, bend);
     half lum = dot(transmitted, half3(0.2126, 0.7152, 0.0722));
     half satBoost = mix(1.38, 1.22, lightMode);
     half3 vib = clamp(mix(half3(lum), transmitted, satBoost), 0.0, 1.0);
-    half3 surface = mix(vib, tintColor, tintMix);
 
     float diagSpec = 0.28 + 0.72 * max(
         pow(max(rimTL, 0.0001), 1.35),
         pow(max(rimBR, 0.0001), 1.8) * 0.85
     );
 
+    // Light mode: measured iOS 27 floating-pill affine material (liquidPill27):
+    // keeps backdrop chroma alive (sat*scale ~ 0.92) while lifting luminance
+    // cleanly without milky white blowout, plus subtle top/bottom specular band
+    // and crisp dark boundary outline so it separates on pure white pages too.
+    if (lightMode > 0.5) {
+        half3 lumaSat = mix(half3(lum), transmitted, 2.05);
+        half3 appleLight = clamp(lumaSat * 0.45 + half3(0.50), 0.0, 1.0);
+        half3 surfaceL = mix(vib, appleLight, clamp(tintMix, 0.0, 1.0));
+        float vertW = clamp(abs(n2.y) * 1.15 - 0.15, 0.0, 1.0);
+        float specBand = exp(-depth * 0.75) * (0.35 + 0.65 * vertW);
+        float topGlowL = exp(-depth * 0.22) * max(-n2.y, 0.0) * 0.08 * glowStrength;
+        float sideW = 0.45 + 0.55 * abs(n2.x);
+        float oDist = (depth - 0.55) / 0.55;
+        float outlineL = exp(-(oDist * oDist)) * 0.17 * sideW;
+        float hDistL = depth / 0.75;
+        float hairL = exp(-(hDistL * hDistL)) * (0.35 + 0.65 * diagSpec) * 0.24;
+        half3 lightCol = surfaceL
+            + half3(specBand * 0.14 * (0.6 + 0.4 * glowStrength) + topGlowL + hairL)
+            - half3(outlineL);
+        return half4(clamp(lightCol, 0.0, 1.0) * coverage, coverage);
+    }
+
+    half3 surface = mix(vib, tintColor, tintMix);
+
     float innerGlow = exp(-depth * 0.19) * (0.28 + 0.72 * max(-n2.y, rimBR * 0.65));
     half3 causticTint = mix(vib, accentColor, 0.16);
-    half3 color = surface + causticTint * innerGlow * (0.14 + 0.20 * glowStrength) * (1.0 - 0.55 * lightMode);
+    half3 color = surface + causticTint * innerGlow * (0.14 + 0.20 * glowStrength);
 
     float topLip = max(-n2.y, 0.0) * exp(-depth * 0.13);
     float botShade = max(n2.y, 0.0) * exp(-depth * 0.22);
     color += half3(0.08) * topLip * glowStrength;
-    color -= half3(0.04) * botShade * (1.0 - lightMode);
+    color -= half3(0.04) * botShade;
 
     float sheenRim = exp(-0.08 * depth - 0.24 * depth * depth);
     float hDist = depth / 0.85;

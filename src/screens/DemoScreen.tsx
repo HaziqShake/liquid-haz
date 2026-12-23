@@ -36,7 +36,7 @@ const CARDS = [
   { title: 'Refraction', body: 'The background bends coherently at the glass rim with zero rainbow fringe.' },
   { title: 'The Droplet', body: 'A luminous glass capsule sitting behind the active tab. Hold to enlarge it cleanly in place while its blur and veil clear.' },
   { title: 'Drag the Bar', body: 'Press and drag across the bar. The droplet follows your finger with continuous proximity fade across icons.' },
-  { title: 'Tap a Tab', body: 'A tap glides the droplet there with ease-out exponential easing and activates on landing.' },
+  { title: 'Tap a Tab', body: 'A tap glides the droplet on a UIKit-measured spring with asymmetric squish-and-stretch, matching the hold-to-expand pulse.' },
   { title: 'Scroll to Shrink', body: 'Scroll down to collapse labels and shrink the bar. Scroll up to bring them back.' },
   { title: 'Fresnel Edge Light', body: 'Continuous hairline rim with top-left and bottom-right specular lips tinted subtly by the scene.' },
   { title: 'iOS 26 Glass', body: 'Vibrant translucency with a light adaptive veil so scene colors glow through the glass.' },
