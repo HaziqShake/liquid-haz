@@ -1,11 +1,12 @@
 # Liquid Navbar
 
-An iOS 26–inspired Liquid Glass floating pill tab bar built in **Expo SDK 54 / React Native 0.81.5**, featuring real backdrop blur and coherent AGSL refraction via a custom Android native module (`liquid-glass-refraction`) plus a built-in GitHub Releases APK updater (`app-updater`).
+A platform-adaptive Liquid Glass tab bar built in **Expo SDK 54 / React Native 0.81.5**. Android uses the custom floating pill with real backdrop blur and coherent AGSL refraction via `liquid-glass-refraction`. iOS redirects to Apple's native `UITabBarController`, so iOS 26 supplies the real system Liquid Glass tab bar. The Android build also includes a GitHub Releases APK updater (`app-updater`).
 
-> **Platform scope:** Both custom native modules (`liquid-glass-refraction` and `app-updater`) are Android-only. On Android API 33+, the full hardware `RenderNode` + AGSL shader runs; below API 33, the bar falls back to `expo-blur` with a translucent active pill.
+> **Platform scope:** `LiquidTabs` is the public tab container. `LiquidTabs.android.tsx` renders the custom Android navbar, while `LiquidTabs.ios.tsx` renders React Navigation's native bottom tab navigator backed by `UITabBarController`. On Android API 33+, the full hardware `RenderNode` + AGSL shader runs. Below API 33, the Android bar falls back to `expo-blur` with a translucent active pill. The iOS Liquid Glass appearance requires iOS 26 and a build made with Xcode 26 or above. Older iOS versions receive Apple's older native tab bar appearance.
 
 ## Features
 
+- **iOS Native-Tab Redirect (`LiquidTabs`)** - One shared tab definition carries the label, Android icon component, iOS SF Symbol names and optional badge. Android renders the selected screen with the custom `LiquidNavbar` over it. iOS passes the screens to Apple's native tab controller, with native selection, minimisation on scroll, accessibility behaviour and system Liquid Glass on iOS 26. Android glass settings do not alter the iOS system bar.
 - **Real Backdrop Refraction (`GlassView`)** — Captures a single shared **half-resolution (`2×`)** horizontal strip behind the navbar (`SharedBackdrop`, `24dp` margin, `16dp` height-bucketed, clipped to strip bounds) while hiding the navbar root so both the bar and the lifted lens refract the live **background behind the navbar** (no `barBitmap`, no CPU Gaussian blur, zero recaptures while holding/dragging).
 - **iOS 26 Liquid Glass Optics** — Clean single-sample capsule SDF rim refraction on the bar (**no chromatic aberration**), interior color vibrancy boost, ambient scene-accent caustic bounce, subtle 3D pill thickness bevel, and a continuous hairline Fresnel rim with dual-corner specular highlights (`EdgeLight`).
 - **Build 29 `_UILiquidLensView` Lens** — Sleek lifted capsule (**`+16dp` expanded** ⇒ `72dp` tall / `+4dp` overhang; **`+18dp` shrunk** ⇒ `60dp` tall / `+5dp` overhang) with **GPU-accelerated blur** (`RenderEffect.createChainEffect(material, blur)`), circular-bevel refraction sampling the background behind the navbar, **dark-mode Fresnel hairline edge light + dual-corner specular sheen**, gentler touch-hold stretch (`4.5% / 5.2%` on smooth sine easing), `dragActive` gated strictly to active drags (`movedDistance >= 4`) so touches/taps never spike or overstretch, gated behind `HOLD_DELAY_MS = 150ms` (zero tap zoom), zero JS re-renders on lift/release, and Build 21–22 adaptive contrast floor (`0.28` dark / `0.42` light).
@@ -29,7 +30,8 @@ An iOS 26–inspired Liquid Glass floating pill tab bar built in **Expo SDK 54 /
 
 - [App.tsx](App.tsx) — Loads Inter fonts and mounts `DemoScreen`.
 - [src/screens/DemoScreen.tsx](src/screens/DemoScreen.tsx) — Scrolling demo cards (dark/light adaptive), 8 all-environment backgrounds, `SettingsSheet`, and `UpdateModal`.
-- [src/components/LiquidNavbar.tsx](src/components/LiquidNavbar.tsx) — Floating pill navbar, droplet physics/gestures, opacity-crossfade icons/labels, and Fresnel `EdgeLight`.
+- [src/components/LiquidTabs/](src/components/LiquidTabs/) — Platform redirect and shared tab API. iOS uses Apple's native tab controller. Android and the default fallback use the custom liquid glass navbar.
+- [src/components/LiquidNavbar.tsx](src/components/LiquidNavbar.tsx) — Android floating pill navbar, droplet physics/gestures, opacity-crossfade icons/labels, and Fresnel `EdgeLight`.
 - [src/components/SettingsSheet.tsx](src/components/SettingsSheet.tsx) — Controls for Blur, Refraction, Edge light, Veil, Mode, Background, and update checks.
 - [src/settings/settings.ts](src/settings/settings.ts) — Settings types and defaults.
 - [src/data/backgrounds.ts](src/data/backgrounds.ts) — 8 curated portrait environments (`Aurora`, `Light UI`, `OLED`, `Feed`, `Neon`, `Alpine`, `Prism`, `Coast`) covering every lighting & refraction test case.

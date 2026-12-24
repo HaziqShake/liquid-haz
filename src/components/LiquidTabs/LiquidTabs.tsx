@@ -1,0 +1,1 @@
+export { LiquidTabs } from './LiquidTabsCustom';

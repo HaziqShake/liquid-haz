@@ -1,6 +1,7 @@
 /**
- * Demo screen: a scrolling photo background with the Liquid Glass navbar,
- * settings sheet, and in-app updater modal.
+ * Demo screen: scrolling photo backgrounds behind LiquidTabs, plus the
+ * settings sheet and in-app updater modal. Android renders the custom
+ * liquid glass navbar. iOS redirects to Apple's native tab bar controller.
  */
 
 import React, { useCallback, useEffect, useState } from 'react';
@@ -13,18 +14,38 @@ import Animated, {
 } from 'react-native-reanimated';
 import { Books, Compass, Gear, House } from 'phosphor-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { LiquidNavbar, type LiquidTabItem } from '../components/LiquidNavbar';
+import { LiquidTabs, type LiquidTabDefinition } from '../components/LiquidTabs';
 import { SettingsSheet } from '../components/SettingsSheet';
 import { UpdateModal } from '../updates/UpdateModal';
 import { useAppUpdate } from '../updates/useAppUpdate';
 import { BACKGROUNDS, findBackground } from '../data/backgrounds';
 import { DEFAULT_SETTINGS, type NavbarSettings } from '../settings/settings';
 
-const TABS: LiquidTabItem[] = [
-  { key: 'home', label: 'Home', icon: House },
-  { key: 'explore', label: 'Explore', icon: Compass },
-  { key: 'library', label: 'Library', icon: Books },
-  { key: 'settings', label: 'Settings', icon: Gear },
+const TABS: LiquidTabDefinition[] = [
+  {
+    key: 'home',
+    label: 'Home',
+    androidIcon: House,
+    iosIcon: { default: 'house', selected: 'house.fill' },
+  },
+  {
+    key: 'explore',
+    label: 'Explore',
+    androidIcon: Compass,
+    iosIcon: { default: 'safari', selected: 'safari.fill' },
+  },
+  {
+    key: 'library',
+    label: 'Library',
+    androidIcon: Books,
+    iosIcon: { default: 'books.vertical', selected: 'books.vertical.fill' },
+  },
+  {
+    key: 'settings',
+    label: 'Settings',
+    androidIcon: Gear,
+    iosIcon: { default: 'gearshape', selected: 'gearshape.fill' },
+  },
 ];
 
 const CARDS = [
@@ -45,11 +66,56 @@ const CARDS = [
 const SCROLL_THRESHOLD = 60;
 const LABEL_ANIMATION = { duration: 300, easing: Easing.bezier(0.2, 0, 0, 1) };
 
+interface DemoTabContentProps {
+  tab: LiquidTabDefinition;
+  background: (typeof BACKGROUNDS)[number];
+  isLight: boolean;
+  topInset: number;
+  scrollHandler: ReturnType<typeof useAnimatedScrollHandler>;
+}
+
+function DemoTabContent({
+  tab,
+  background,
+  isLight,
+  topInset,
+  scrollHandler,
+}: DemoTabContentProps): React.JSX.Element {
+  return (
+    <View style={styles.target}>
+      <Image source={background.source} style={StyleSheet.absoluteFill} resizeMode="cover" />
+      <Animated.ScrollView
+        onScroll={scrollHandler}
+        scrollEventThrottle={16}
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={[
+          styles.scrollContent,
+          { paddingTop: topInset + 24, paddingBottom: 140 },
+        ]}
+      >
+        <Text style={[styles.title, isLight && styles.titleLight]}>
+          {tab.key === 'home' ? 'Liquid Navbar' : tab.label}
+        </Text>
+        <Text style={[styles.subtitle, isLight && styles.subtitleLight]}>
+          {tab.key === 'home'
+            ? 'Custom liquid glass on Android, native tabs on iOS'
+            : `${tab.label} content scrolling behind the tab bar`}
+        </Text>
+        {CARDS.map((card) => (
+          <View key={card.title} style={[styles.card, isLight && styles.cardLight]}>
+            <Text style={[styles.cardTitle, isLight && styles.cardTitleLight]}>{card.title}</Text>
+            <Text style={[styles.cardBody, isLight && styles.cardBodyLight]}>{card.body}</Text>
+          </View>
+        ))}
+      </Animated.ScrollView>
+    </View>
+  );
+}
+
 export function DemoScreen(): React.JSX.Element {
   const insets = useSafeAreaInsets();
   const [settings, setSettings] = useState<NavbarSettings>(DEFAULT_SETTINGS);
   const [backgroundId, setBackgroundId] = useState(BACKGROUNDS[0].id);
-  const [selectedIndex, setSelectedIndex] = useState(0);
   const [showSettings, setShowSettings] = useState(false);
 
   const update = useAppUpdate();
@@ -64,8 +130,9 @@ export function DemoScreen(): React.JSX.Element {
   const lastOffset = useSharedValue(0);
   const accumulated = useSharedValue(0);
 
-  const onSelect = useCallback((index: number) => {
-    setSelectedIndex(index);
+  const onSelect = useCallback((_index: number) => {
+    // Selection is owned by LiquidTabs on Android and by Apple's native
+    // tab controller on iOS. The demo only needs the change notification.
   }, []);
 
   const scrollHandler = useAnimatedScrollHandler({
@@ -102,31 +169,31 @@ export function DemoScreen(): React.JSX.Element {
   const background = findBackground(backgroundId) ?? BACKGROUNDS[0];
   const isLight = settings.mode === 'light';
 
+  const renderScreen = useCallback(
+    (tab: LiquidTabDefinition) => (
+      <DemoTabContent
+        tab={tab}
+        background={background}
+        isLight={isLight}
+        topInset={insets.top}
+        scrollHandler={scrollHandler}
+      />
+    ),
+    [background, insets.top, isLight, scrollHandler],
+  );
+
   return (
     <View style={[styles.root, isLight && styles.rootLight]}>
-      <View style={styles.target}>
-        <Image source={background.source} style={StyleSheet.absoluteFill} resizeMode="cover" />
-        <Animated.ScrollView
-          onScroll={scrollHandler}
-          scrollEventThrottle={16}
-          showsVerticalScrollIndicator={false}
-          contentContainerStyle={[
-            styles.scrollContent,
-            { paddingTop: insets.top + 24, paddingBottom: 140 },
-          ]}
-        >
-          <Text style={[styles.title, isLight && styles.titleLight]}>Liquid Navbar</Text>
-          <Text style={[styles.subtitle, isLight && styles.subtitleLight]}>
-            iOS 26-inspired liquid glass navbar
-          </Text>
-          {CARDS.map((card) => (
-            <View key={card.title} style={[styles.card, isLight && styles.cardLight]}>
-              <Text style={[styles.cardTitle, isLight && styles.cardTitleLight]}>{card.title}</Text>
-              <Text style={[styles.cardBody, isLight && styles.cardBodyLight]}>{card.body}</Text>
-            </View>
-          ))}
-        </Animated.ScrollView>
-      </View>
+      <LiquidTabs
+        tabs={TABS}
+        initialIndex={0}
+        onSelect={onSelect}
+        labelFraction={labelFraction}
+        lift={lift}
+        settings={settings}
+        accentColor={background.accent}
+        renderScreen={renderScreen}
+      />
 
       <Pressable
         style={[
@@ -139,16 +206,6 @@ export function DemoScreen(): React.JSX.Element {
       >
         <Gear size={22} color={isLight ? '#111111' : '#FFFFFF'} weight="regular" />
       </Pressable>
-
-      <LiquidNavbar
-        tabs={TABS}
-        selectedIndex={selectedIndex}
-        onSelect={onSelect}
-        labelFraction={labelFraction}
-        lift={lift}
-        settings={settings}
-        accentColor={background.accent}
-      />
 
       <UpdateModal
         phase={update.phase}
