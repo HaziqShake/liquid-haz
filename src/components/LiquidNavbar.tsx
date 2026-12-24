@@ -62,7 +62,7 @@ const HOLD_DELAY_MS = 150;
 
 // Exact sleek Build 21-22 lifted lens geometry, scaled proportionally for shrunk bar.
 const LIFT_ADD_FULL_DP = 16; // +8dp every edge of resting droplet => +4dp above & below 64dp bar
-const LIFT_ADD_SHRUNK_DP = 12; // +6dp every edge of resting droplet => +2dp above & below 50dp bar
+const LIFT_ADD_SHRUNK_DP = 18; // +9dp every edge of resting droplet => +5dp above & below 50dp bar
 const CONTENT_MAGNIFICATION = 0.16; // 1.16x active content inside lifted lens
 const BAR_PRESS_GROW_DP = 14.58; // whole-bar width growth while pressed
 const BAR_PRESS_BRIGHTEN = 11 / 255; // +11 levels luminance lift while lifted

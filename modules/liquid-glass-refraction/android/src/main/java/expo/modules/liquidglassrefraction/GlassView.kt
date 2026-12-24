@@ -690,6 +690,25 @@ half4 main(float2 position) {
             dropCol *= 1.0 - 0.30 * min(ring, 1.0);
         }
 
+        // Dark-mode Fresnel edge light + dual-corner specular lips (matches bar EdgeLight).
+        float darkMode = 1.0 - lightMode;
+        if (darkMode > 0.01) {
+            float2 tlDirD = float2(-0.7508, -0.6605);
+            float2 brDirD = float2(0.7508, 0.6605);
+            float rimTLD = clamp(dot(n2, tlDirD), 0.0, 1.0);
+            float rimBRD = clamp(dot(n2, brDirD), 0.0, 1.0);
+            float diagSpecD = 0.34 + 0.66 * max(
+                pow(max(rimTLD, 0.0001), 1.35),
+                pow(max(rimBRD, 0.0001), 1.8) * 0.85
+            );
+            float sheenD = exp(-0.10 * depthDp - 0.24 * depthDp * depthDp);
+            float hDistD = depthDp / 0.85;
+            float hairD = exp(-(hDistD * hDistD));
+            half3 rimTintD = mix(half3(1.0), mix(dropVib, accentColor, 0.22), 0.28);
+            dropCol += rimTintD * sheenD * diagSpecD * 0.28 * glowStrength * darkMode;
+            dropCol += half3(1.0) * hairD * diagSpecD * (0.28 + 0.26 * glowStrength) * darkMode;
+        }
+
         return half4(clamp(dropCol, 0.0, 1.0) * coverage, coverage);
     }
 
