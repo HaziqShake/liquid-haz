@@ -7,9 +7,9 @@
 //
 // Optical displacement model adapted from react-native-liquid-glassmorphism
 // and Anivio GlassBarShader.kt (GPL-3.0); tuned for crisp iOS 26 Liquid Glass
-// optics with coherent single-sample refraction (no rainbow fringe), interior
-// color vibrancy, continuous hairline Fresnel rim, dual-corner specular lips,
-// and ambient scene caustic bounce.
+// optics with Cauchy chromatic aberration across the beveled refraction bands,
+// interior color vibrancy, continuous hairline Fresnel rim with prismatic
+// diffraction, dual-corner specular lips, and ambient scene caustic bounce.
 
 package expo.modules.liquidglassrefraction
 
@@ -665,12 +665,17 @@ half4 main(float2 position) {
             bevelShift = min((bevelH - depthDp) / sqrt(max(0.002, 1.0 - tb * tb)), 30.0);
         }
         float bendGateD = glowStrength <= 0.0 ? 0.0 : 1.0;
-        float2 dropUv = clamp(
-            position + n2 * (bevelShift * density * 0.26 * bendGateD),
-            float2(0.0),
-            resolution - 1.0
+        float2 dropDisp = n2 * (bevelShift * density * 0.26 * bendGateD);
+        // Cauchy chromatic aberration along the lens bevel (R bends least, B most; 0 at center).
+        float2 dropCa = dropDisp * (0.14 * clamp(glowStrength, 0.0, 1.5));
+        float2 dUvR = clamp(position + dropDisp - dropCa, float2(0.0), resolution - 1.0);
+        float2 dUvG = clamp(position + dropDisp,          float2(0.0), resolution - 1.0);
+        float2 dUvB = clamp(position + dropDisp + dropCa, float2(0.0), resolution - 1.0);
+        half3 dropTr = half3(
+            backdrop.eval(dUvR).r,
+            backdrop.eval(dUvG).g,
+            backdrop.eval(dUvB).b
         );
-        half3 dropTr = backdrop.eval(dropUv).rgb;
         half dropLum = dot(dropTr, half3(0.2126, 0.7152, 0.0722));
         half3 dropVib = clamp(mix(half3(dropLum), dropTr, 1.18), 0.0, 1.0);
 
@@ -687,11 +692,16 @@ half4 main(float2 position) {
         half brightLift = mix(10.0 / 255.0, 4.0 / 255.0, lightMode);
         half3 dropCol = dropSurf * endShade + half3(brightLift);
 
-        // Vertical-biased inner rim highlight right inside the dark ring.
+        // Vertical-biased inner rim highlight with subtle prismatic diffraction.
         float pastRing = depthDp - 0.5;
         if (pastRing >= 0.0) {
             float rimLight = ((22.0 / 255.0) + (40.0 / 255.0) * abs(n2.y)) * exp(-pastRing / 0.6);
-            dropCol += half3(rimLight);
+            half3 rimCa = half3(
+                1.0 + 0.16 * n2.x * glowStrength,
+                1.0,
+                1.0 - 0.16 * n2.x * glowStrength
+            );
+            dropCol += rimCa * rimLight;
         }
 
         // Crisp dark inner outline ring (OUTLINE = 0.30, 0.5dp wide).
@@ -731,10 +741,19 @@ half4 main(float2 position) {
 
     float2 magBase = magnification == 1.0 ? position : b + (position - b) / magnification;
     float2 clampedBase = clamp(magBase, float2(0.0), resolution - 1.0);
-    float2 uv = clamp(magBase - disp - reflDisp, float2(0.0), resolution - 1.0);
+    float2 totalDisp = disp + reflDisp;
 
-    // Single coherent sample (no chromatic rainbow split).
-    half3 refracted = backdrop.eval(uv).rgb;
+    // Optical chromatic aberration across the navbar pill rim refraction & diffraction band.
+    float2 caShift = totalDisp * (0.18 * clamp(glowStrength, 0.0, 1.5));
+    float2 uvR = clamp(magBase - totalDisp + caShift, float2(0.0), resolution - 1.0);
+    float2 uvG = clamp(magBase - totalDisp,           float2(0.0), resolution - 1.0);
+    float2 uvB = clamp(magBase - totalDisp - caShift, float2(0.0), resolution - 1.0);
+
+    half3 refracted = half3(
+        backdrop.eval(uvR).r,
+        backdrop.eval(uvG).g,
+        backdrop.eval(uvB).b
+    );
     half3 baseSample = backdrop.eval(clampedBase).rgb;
 
     float depth = max(-d, 0.0) / max(density, 0.5);
@@ -744,7 +763,8 @@ half4 main(float2 position) {
     float rimBR = clamp(dot(n2, brDir), 0.0, 1.0);
 
     // Outer bar: frosted-clear iOS 26/27 Liquid Glass with vibrancy, continuous
-    // hairline Fresnel rim, dual-corner specular lips, and subtle scene caustic.
+    // hairline Fresnel rim with prismatic diffraction, dual-corner specular lips,
+    // and subtle scene caustic.
     half3 transmitted = mix(baseSample, refracted, bend);
     half lum = dot(transmitted, half3(0.2126, 0.7152, 0.0722));
     half satBoost = mix(1.38, 1.22, lightMode);
@@ -771,8 +791,14 @@ half4 main(float2 position) {
         float outlineL = exp(-(oDist * oDist)) * 0.17 * sideW;
         float hDistL = depth / 0.75;
         float hairL = exp(-(hDistL * hDistL)) * (0.35 + 0.65 * diagSpec) * 0.24;
+        half3 diffL = half3(
+            1.0 + 0.20 * n2.x * glowStrength,
+            1.0,
+            1.0 - 0.20 * n2.x * glowStrength
+        );
         half3 lightCol = surfaceL
-            + half3(specBand * 0.14 * (0.6 + 0.4 * glowStrength) + topGlowL + hairL)
+            + half3(specBand * 0.14 * (0.6 + 0.4 * glowStrength) + topGlowL)
+            + diffL * hairL
             - half3(outlineL);
         return half4(clamp(lightCol, 0.0, 1.0) * coverage, coverage);
     }
@@ -792,8 +818,13 @@ half4 main(float2 position) {
     float hDist = depth / 0.85;
     float hairRim = exp(-(hDist * hDist));
     half3 rimTint = mix(half3(1.0), mix(vib, accentColor, 0.20), 0.25);
+    half3 diffD = half3(
+        1.0 + 0.24 * n2.x * glowStrength,
+        1.0,
+        1.0 - 0.24 * n2.x * glowStrength
+    );
     color += rimTint * sheenRim * diagSpec * 0.30 * glowStrength;
-    color += half3(1.0) * hairRim * diagSpec * (0.22 + 0.26 * glowStrength);
+    color += diffD * hairRim * diagSpec * (0.22 + 0.26 * glowStrength);
 
     return half4(clamp(color, 0.0, 1.0) * coverage, coverage);
 }
