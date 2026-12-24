@@ -5,8 +5,9 @@
  * Implements the exact measured iOS 26/27 `UITabBarController` lifted-lens
  * (`_UILiquidLensView`) architecture documented in our case study:
  * - Additive `+16dp` lift expansion (`+8dp` every side) instead of uniform
- *   scaling, driven immediately on touch-down by the UIKit critically damped
- *   `0.25s` spring (`stiffness: 632, damping: 50.3`).
+ *   scaling, gated behind `HOLD_DELAY_MS` (`150ms`) on touch-down (skipping the
+ *   delay immediately on drag start) so quick taps never zoom, rising on the
+ *   UIKit critically damped `0.25s` spring (`stiffness: 632, damping: 50.3`).
  * - Independent `platterOpacity`: `1 - lift` on rise, critically damped `0.40s`
  *   spring return on release.
  * - Whole-bar press growth (`+14.58dp` width on `ω=17.63, ζ=0.593`) plus
@@ -24,11 +25,13 @@
 import React, { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { Platform, StyleSheet, useWindowDimensions, View } from 'react-native';
 import Animated, {
+  cancelAnimation,
   Easing,
   useAnimatedReaction,
   useAnimatedStyle,
   useDerivedValue,
   useSharedValue,
+  withDelay,
   withSequence,
   withSpring,
   withTiming,
@@ -53,6 +56,8 @@ const HOVER_THRESHOLD = 0.28;
 const ICON_DP = 26;
 const LABEL_DP = 14;
 const LABEL_GAP = 2;
+
+const HOLD_DELAY_MS = 150;
 
 // Exact measured iOS 27 `_UILiquidLensView` geometry constants (Codename One + liquid_glass_widgets).
 const LIFT_ADD_DP = 16; // +8dp on every edge (additive, NOT uniform scale)
@@ -467,6 +472,24 @@ export function LiquidNavbar({
 
   const releaseLift = useCallback(() => {
     'worklet';
+    // Cancel any pending delayed hold animations cleanly so quick taps never zoom.
+    if (lift.value < 0.01 && barPress.value < 0.01) {
+      cancelAnimation(barPress);
+      cancelAnimation(lift);
+      cancelAnimation(platterOpacity);
+      cancelAnimation(glowAlpha);
+      cancelAnimation(glowExpand);
+      cancelAnimation(holdDeformX);
+      cancelAnimation(holdDeformY);
+      barPress.value = 0;
+      lift.value = 0;
+      platterOpacity.value = 1;
+      glowAlpha.value = 0;
+      glowExpand.value = 0;
+      holdDeformX.value = 0;
+      holdDeformY.value = 0;
+      return;
+    }
     barPress.value = withSpring(0, BAR_PRESS_SPRING);
     lift.value = withSpring(0, LIFT_FALL_SPRING);
     // Real iOS platter returns slower than lift falls (0.40s critically damped).
@@ -508,6 +531,7 @@ export function LiquidNavbar({
   const movedDistance = useSharedValue(0);
   const gestureEnded = useSharedValue(false);
   const panOwned = useSharedValue(false);
+  const liftTriggered = useSharedValue(false);
 
   const pan = Gesture.Pan()
     .maxPointers(1)
@@ -525,33 +549,60 @@ export function LiquidNavbar({
       movedDistance.value = 0;
       gestureEnded.value = false;
       panOwned.value = false;
+      liftTriggered.value = false;
       draggingSv.value = true;
 
-      // Exact iOS immediate press-to-lift (0ms delay): lens rises on 0.25s spring,
-      // platter clears, bar grows +14.58dp and brightens +11/255, touch glow blooms.
-      barPress.value = withSpring(1, BAR_PRESS_SPRING);
-      lift.value = withSpring(1, LIFT_RISE_SPRING);
-      platterOpacity.value = withSpring(0, LIFT_RISE_SPRING);
+      // Gate lens lift, whole-bar press growth, platter fade, glow bloom, and hold
+      // wobble behind HOLD_DELAY_MS (150ms) so quick tab-switch taps never zoom.
+      barPress.value = withDelay(HOLD_DELAY_MS, withSpring(1, BAR_PRESS_SPRING));
+      lift.value = withDelay(HOLD_DELAY_MS, withSpring(1, LIFT_RISE_SPRING));
+      platterOpacity.value = withDelay(HOLD_DELAY_MS, withSpring(0, LIFT_RISE_SPRING));
       glowX.value = event.x;
       glowExpand.value = 0;
-      glowAlpha.value = withSpring(1, GLOW_RISE_SPRING);
+      glowAlpha.value = withDelay(HOLD_DELAY_MS, withSpring(1, GLOW_RISE_SPRING));
 
-      holdDeformX.value = withSequence(
-        withTiming(HOLD_PEAK_X, { duration: 110, easing: Easing.out(Easing.cubic) }),
-        withTiming(-HOLD_PEAK_X * 0.34, { duration: 185, easing: Easing.inOut(Easing.sin) }),
-        withTiming(HOLD_PEAK_X * 0.12, { duration: 145, easing: Easing.inOut(Easing.sin) }),
-        withSpring(0, STRETCH_SETTLE_SPRING),
+      holdDeformX.value = withDelay(
+        HOLD_DELAY_MS,
+        withSequence(
+          withTiming(HOLD_PEAK_X, { duration: 110, easing: Easing.out(Easing.cubic) }),
+          withTiming(-HOLD_PEAK_X * 0.34, { duration: 185, easing: Easing.inOut(Easing.sin) }),
+          withTiming(HOLD_PEAK_X * 0.12, { duration: 145, easing: Easing.inOut(Easing.sin) }),
+          withSpring(0, STRETCH_SETTLE_SPRING),
+        ),
       );
-      holdDeformY.value = withSequence(
-        withTiming(-HOLD_PEAK_Y, { duration: 110, easing: Easing.out(Easing.cubic) }),
-        withTiming(HOLD_PEAK_Y * 0.36, { duration: 185, easing: Easing.inOut(Easing.sin) }),
-        withTiming(-HOLD_PEAK_Y * 0.12, { duration: 145, easing: Easing.inOut(Easing.sin) }),
-        withSpring(0, STRETCH_SETTLE_SPRING),
+      holdDeformY.value = withDelay(
+        HOLD_DELAY_MS,
+        withSequence(
+          withTiming(-HOLD_PEAK_Y, { duration: 110, easing: Easing.out(Easing.cubic) }),
+          withTiming(HOLD_PEAK_Y * 0.36, { duration: 185, easing: Easing.inOut(Easing.sin) }),
+          withTiming(-HOLD_PEAK_Y * 0.12, { duration: 145, easing: Easing.inOut(Easing.sin) }),
+          withSpring(0, STRETCH_SETTLE_SPRING),
+        ),
       );
     })
     .onStart(() => {
       'worklet';
       panOwned.value = true;
+      // Skip the hold delay immediately when the user starts dragging before 150ms.
+      if (!liftTriggered.value && lift.value < 0.05) {
+        liftTriggered.value = true;
+        barPress.value = withSpring(1, BAR_PRESS_SPRING);
+        lift.value = withSpring(1, LIFT_RISE_SPRING);
+        platterOpacity.value = withSpring(0, LIFT_RISE_SPRING);
+        glowAlpha.value = withSpring(1, GLOW_RISE_SPRING);
+        holdDeformX.value = withSequence(
+          withTiming(HOLD_PEAK_X, { duration: 110, easing: Easing.out(Easing.cubic) }),
+          withTiming(-HOLD_PEAK_X * 0.34, { duration: 185, easing: Easing.inOut(Easing.sin) }),
+          withTiming(HOLD_PEAK_X * 0.12, { duration: 145, easing: Easing.inOut(Easing.sin) }),
+          withSpring(0, STRETCH_SETTLE_SPRING),
+        );
+        holdDeformY.value = withSequence(
+          withTiming(-HOLD_PEAK_Y, { duration: 110, easing: Easing.out(Easing.cubic) }),
+          withTiming(HOLD_PEAK_Y * 0.36, { duration: 185, easing: Easing.inOut(Easing.sin) }),
+          withTiming(-HOLD_PEAK_Y * 0.12, { duration: 145, easing: Easing.inOut(Easing.sin) }),
+          withSpring(0, STRETCH_SETTLE_SPRING),
+        );
+      }
     })
     .onUpdate((event) => {
       'worklet';

@@ -233,6 +233,17 @@ class GlassView(context: Context, appContext: AppContext) : View(context),
 
     if (viewRectInRoot(curRect)) {
       cap.updateRect(this, curRect)
+      if (mode == "bar") {
+        val outsetPx = (OUTSET_DP * resources.displayMetrics.density).roundToInt()
+        val insetL = curRect.left + outsetPx
+        val insetT = curRect.top + outsetPx
+        val insetR = curRect.right - outsetPx
+        val insetB = curRect.bottom - outsetPx
+        if (insetR > insetL && insetB > insetT) {
+          scratchRect.set(insetL, insetT, insetR, insetB)
+          cap.updateBarSpec(scratchRect, tintColor, tintMix, blurRadiusDp)
+        }
+      }
     }
 
     val navbarRoot = findNavbarRoot(root)
@@ -262,9 +273,20 @@ class GlassView(context: Context, appContext: AppContext) : View(context),
       Log.w(TAG, "backdrop capture failed (${failure.javaClass.simpleName}); reusing last frame")
     }
 
+    if (mode == "droplet") {
+      val barFailure = cap.captureBarStripIfNeeded(root, root.drawingTime)
+      if (barFailure != null) {
+        Log.w(TAG, "bar strip build failed (${barFailure.javaClass.simpleName}); reusing last frame")
+      }
+    }
+
     var rectChanged = false
-    val bmp = shared?.bitmap
-    if (bmp != null && viewRectInBitmap(bmp, curRect)) {
+    val activeBarBmp = if (mode == "droplet") shared?.barBitmap?.takeUnless { it.isRecycled } else null
+    val bmp = activeBarBmp ?: shared?.bitmap
+    val originY =
+      if (activeBarBmp != null) shared?.barBitmapOriginY()
+      else shared?.bitmapOriginY()
+    if (bmp != null && viewRectInBitmap(bmp, curRect, originY)) {
       rectChanged = !lastRectValid || curRect != lastRect
       if (rectChanged) {
         lastRect.set(curRect)
@@ -272,13 +294,15 @@ class GlassView(context: Context, appContext: AppContext) : View(context),
       }
     }
 
-    val hash = backdropHash()
+    val hash = backdropHash(bmp, originY ?: 0)
 
     val bmpNow = shared?.bitmap
+    val barBmpNow = shared?.barBitmap
     GlassDebugState.bitmapSize =
       if (bmpNow != null) "${bmpNow.width}x${bmpNow.height}" else "—"
-    GlassDebugState.barBitmapSize = "—"
-    GlassDebugState.barSynthetic = false
+    GlassDebugState.barBitmapSize =
+      if (barBmpNow != null) "${barBmpNow.width}x${barBmpNow.height}" else "—"
+    GlassDebugState.barSynthetic = SharedBackdrop.lastBarCaptureSynthetic
     GlassDebugState.navbarFound = navbarRoot != null
     GlassDebugState.navbarHidden = navbarHiddenThisCapture
     GlassDebugState.lastHash = "%08x".format(hash)
@@ -396,13 +420,15 @@ class GlassView(context: Context, appContext: AppContext) : View(context),
       }
     }
 
-    val bmp = shared?.bitmap
+    val activeBarBmp = if (mode == "droplet") shared?.barBitmap?.takeUnless { it.isRecycled } else null
+    val bmp = activeBarBmp ?: shared?.bitmap
+    val originY = if (activeBarBmp != null) shared?.barBitmapOriginY() else shared?.bitmapOriginY()
     val node = effectNode
     val activeShader = shaderForMode()
     if (bmp != null && !bmp.isRecycled && node != null && activeShader != null) {
       node.setPosition(0, 0, w, h)
       val rec = node.beginRecording()
-      if (!viewRectInBitmap(bmp, srcRect, null)) {
+      if (!viewRectInBitmap(bmp, srcRect, originY)) {
         srcRect.set(0, 0, bmp.width, bmp.height)
       }
       val rectText = "${srcRect.left},${srcRect.top},${srcRect.right},${srcRect.bottom}"
@@ -570,9 +596,9 @@ half4 main(float2 position) {
         half dropLum = dot(dropTr, half3(0.2126, 0.7152, 0.0722));
         half3 dropVib = clamp(mix(half3(dropLum), dropTr, 1.18), 0.0, 1.0);
 
-        // Adaptive contrast floor so glyphs always read cleanly across all 8 environments.
-        half3 darkBase = mix(dropVib, tintColor, 0.28);
-        half3 lightBase = mix(dropVib, half3(1.0), 0.42);
+        // Soft adaptive contrast floor (barBitmap already carries the pill frost inside the bar).
+        half3 darkBase = mix(dropVib, tintColor, 0.12);
+        half3 lightBase = mix(dropVib, half3(1.0), 0.18);
         half3 dropSurf = mix(darkBase, lightBase, lightMode);
 
         // Rounded-end shade: END_SHADE = 0.05 across 8dp weighted by |n2.x|.

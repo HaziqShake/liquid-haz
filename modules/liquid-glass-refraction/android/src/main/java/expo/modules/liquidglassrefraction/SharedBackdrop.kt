@@ -147,6 +147,7 @@ internal class SharedBackdrop(private val scale: Int) {
     var bitmap: Bitmap? = null
     var canvas: Canvas? = null
     var capturedFrame = -1L
+    var capturedBgFrame = -1L
     var capturedStripTopPx = -1
     var capturedStripHeightPx = -1
     var stripTopPx = 0
@@ -155,12 +156,38 @@ internal class SharedBackdrop(private val scale: Int) {
   private val bg = StripCapture()
   private val bar = StripCapture()
 
+  // Exact inset bar pill spec published by the `mode="bar"` GlassView.
+  private val barRectPx = Rect()
+  private var barRectValid = false
+  private val barTintRgb = floatArrayOf(24f / 255f, 24f / 255f, 28f / 255f)
+  private var barTintMix = 0.10f
+  private var barBlurDp = 2.7f
+  private var barSpecDirty = true
+
+  fun updateBarSpec(rectPx: Rect, tintRgb: FloatArray, tintMix: Float, blurDp: Float) {
+    val changed =
+      !barRectValid ||
+        barRectPx != rectPx ||
+        barTintRgb[0] != tintRgb[0] ||
+        barTintRgb[1] != tintRgb[1] ||
+        barTintRgb[2] != tintRgb[2] ||
+        barTintMix != tintMix ||
+        barBlurDp != blurDp
+    if (!changed) return
+    barRectPx.set(rectPx)
+    barRectValid = true
+    barTintRgb[0] = tintRgb[0]
+    barTintRgb[1] = tintRgb[1]
+    barTintRgb[2] = tintRgb[2]
+    barTintMix = tintMix
+    barBlurDp = blurDp
+    barSpecDirty = true
+  }
+
   val bitmap: Bitmap?
     get() = bg.bitmap
 
-  /** The bar-included strip bitmap (droplet only). BUILD 13: captured
-   *  whenever the droplet is shown, so this is non-null once the
-   *  droplet has drawn once. */
+  /** The bar-included strip bitmap (droplet only). */
   val barBitmap: Bitmap?
     get() = bar.bitmap
 
@@ -322,6 +349,7 @@ internal class SharedBackdrop(private val scale: Int) {
   private val pillPath = Path()
   private val filterPaint = Paint(Paint.FILTER_BITMAP_FLAG)
   private val tintPaint = Paint().apply { style = Paint.Style.FILL }
+  private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
   private val smallSrcRect = Rect()
   private val smallDstRect = RectF()
   private val pillRect = RectF()
@@ -330,16 +358,32 @@ internal class SharedBackdrop(private val scale: Int) {
   private var smallCanvas: Canvas? = null
 
   /**
+   * Builds or refreshes the droplet's synthetic bar strip from the latest
+   * `mode="bar"` spec registered via [updateBarSpec]. Rebuilds automatically
+   * whenever `bg` refreshes, the strip geometry changes, or the bar spec
+   * (size, mode, blur, tint) changes.
+   */
+  fun captureBarStripIfNeeded(root: View, frame: Long): Throwable? {
+    if (!barRectValid) return null
+    return captureBarStripSynthetic(
+      root,
+      frame,
+      barRectPx,
+      barTintRgb,
+      barTintMix,
+      barBlurDp,
+    )
+  }
+
+  /**
    * Builds the droplet's synthetic bar strip:
    *   1. the background-only strip copied opaque;
    *   2. a synthetic pill surface (the photo under the pill region,
-   *      downscale/upscale blurred to blurDp and tinted at tintMix,
-   *      clipped to the pill rounded rect).
+   *      downscale/upscale blurred to blurDp, tinted to match dark or
+   *      light mode, plus a subtle perimeter hairline rim).
    *
-   * No icons, labels, or bar edge light are drawn into this bitmap —
-   * the icons render exclusively in the single front row above the
-   * droplet. When no usable background strip exists yet, the capture
-   * is skipped so the droplet reuses its last bar frame.
+   * No icons, labels, or corner speculars are drawn into this bitmap —
+   * icons render exclusively in the front layers.
    */
   fun captureBarStripSynthetic(
     root: View,
@@ -351,7 +395,10 @@ internal class SharedBackdrop(private val scale: Int) {
   ): Throwable? {
     val density = root.resources.displayMetrics.density
     val strip = stripFor(root, density)
-    if (frame == bar.capturedFrame && strip.top == bar.capturedStripTopPx &&
+    if (
+      !barSpecDirty &&
+      bg.capturedFrame == bar.capturedBgFrame &&
+      strip.top == bar.capturedStripTopPx &&
       strip.height() == bar.capturedStripHeightPx
     ) {
       return null
@@ -375,9 +422,11 @@ internal class SharedBackdrop(private val scale: Int) {
       c.drawBitmap(bgBmp, 0f, 0f, null)
       drawSyntheticPill(c, bgBmp, barRectPx, strip.top, tintRgb, tintMix, blurDp, density)
       bar.capturedFrame = frame
+      bar.capturedBgFrame = bg.capturedFrame
       bar.capturedStripTopPx = strip.top
       bar.capturedStripHeightPx = strip.height()
       bar.stripTopPx = strip.top
+      barSpecDirty = false
       lastBarCaptureSynthetic = true
       null
     } catch (t: Throwable) {
@@ -390,7 +439,8 @@ internal class SharedBackdrop(private val scale: Int) {
 
   /**
    * Draws the synthetic pill surface (downscale/upscale bilinear blur +
-   * tint) into the bar strip canvas, reusing temporary objects across frames.
+   * dark/light-matched tint + hairline rim) into the bar strip canvas so the
+   * lifted droplet lens refracts the actual navbar pill edge.
    */
   private fun drawSyntheticPill(
     canvas: Canvas,
@@ -441,14 +491,29 @@ internal class SharedBackdrop(private val scale: Int) {
         canvas.restore()
       }
     }
-    if (tintMix > 0f) {
+    val tintLum = 0.2126f * tintRgb[0] + 0.7152f * tintRgb[1] + 0.0722f * tintRgb[2]
+    val isLight = tintLum > 0.3f
+    if (isLight) {
+      // Match iOS 27 frosted light pill cleanly (tintMix carries wash strength, not raw alpha).
+      val alpha = (0.48f * tintMix).coerceIn(0.28f, 0.52f)
+      tintPaint.color = Color.argb((alpha * 255f).roundToInt(), 248, 249, 252)
+      canvas.drawRoundRect(pillRect, radius, radius, tintPaint)
+      rimPaint.strokeWidth = max(1f, 0.9f * density / s)
+      rimPaint.color = Color.argb(46, 0, 0, 0)
+      canvas.drawRoundRect(pillRect, radius, radius, rimPaint)
+    } else {
+      // Match dark frosted bar (tint + subtle veil) so the bar edge refracts visibly inside the lens.
+      val alpha = (tintMix + 0.20f).coerceIn(0.22f, 0.42f)
       tintPaint.color = Color.argb(
-        (tintMix * 255f).roundToInt().coerceIn(0, 255),
+        (alpha * 255f).roundToInt().coerceIn(0, 255),
         (tintRgb[0] * 255f).roundToInt().coerceIn(0, 255),
         (tintRgb[1] * 255f).roundToInt().coerceIn(0, 255),
         (tintRgb[2] * 255f).roundToInt().coerceIn(0, 255),
       )
       canvas.drawRoundRect(pillRect, radius, radius, tintPaint)
+      rimPaint.strokeWidth = max(1f, 0.9f * density / s)
+      rimPaint.color = Color.argb(82, 255, 255, 255)
+      canvas.drawRoundRect(pillRect, radius, radius, rimPaint)
     }
   }
 
@@ -456,9 +521,11 @@ internal class SharedBackdrop(private val scale: Int) {
   fun invalidateFrame() {
     for (target in listOf(bg, bar)) {
       target.capturedFrame = -1L
+      target.capturedBgFrame = -1L
       target.capturedStripTopPx = -1
       target.capturedStripHeightPx = -1
     }
+    barSpecDirty = true
   }
 
   private fun dispose() {
@@ -467,6 +534,7 @@ internal class SharedBackdrop(private val scale: Int) {
       target.bitmap = null
       target.canvas = null
       target.capturedFrame = -1L
+      target.capturedBgFrame = -1L
       target.capturedStripTopPx = -1
       target.capturedStripHeightPx = -1
       target.stripTopPx = 0
@@ -474,6 +542,8 @@ internal class SharedBackdrop(private val scale: Int) {
     smallBmp?.recycle()
     smallBmp = null
     smallCanvas = null
+    barRectValid = false
+    barSpecDirty = true
     glassRects.clear()
   }
 
