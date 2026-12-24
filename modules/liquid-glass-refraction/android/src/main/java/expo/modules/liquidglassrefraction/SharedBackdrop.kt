@@ -294,6 +294,7 @@ internal class SharedBackdrop(private val scale: Int) {
     // The bitmap starts at the strip's top edge: shift the root up
     // by exactly that, so strip pixels land at bitmap row 0.
     c.translate(0f, -strip.top.toFloat())
+    c.clipRect(0f, strip.top.toFloat(), root.width.toFloat(), strip.bottom.toFloat())
     capturing = true
     return try {
       root.draw(c)
@@ -347,7 +348,7 @@ internal class SharedBackdrop(private val scale: Int) {
   }
 
   private val pillPath = Path()
-  private val filterPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+  private val filterPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
   private val tintPaint = Paint().apply { style = Paint.Style.FILL }
   private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
   private val smallSrcRect = Rect()
@@ -356,6 +357,8 @@ internal class SharedBackdrop(private val scale: Int) {
   private val drawDstRect = RectF()
   private var smallBmp: Bitmap? = null
   private var smallCanvas: Canvas? = null
+  private var blurPixels = IntArray(0)
+  private var blurTmp = IntArray(0)
 
   /**
    * Builds or refreshes the droplet's synthetic bar strip from the latest
@@ -379,8 +382,8 @@ internal class SharedBackdrop(private val scale: Int) {
    * Builds the droplet's synthetic bar strip:
    *   1. the background-only strip copied opaque;
    *   2. a synthetic pill surface (the photo under the pill region,
-   *      downscale/upscale blurred to blurDp, tinted to match dark or
-   *      light mode, plus a subtle perimeter hairline rim).
+   *      smoothed with a 3-pass separable Gaussian box blur, tinted to match
+   *      dark or light mode, plus a crisp perimeter hairline rim).
    *
    * No icons, labels, or corner speculars are drawn into this bitmap —
    * icons render exclusively in the front layers.
@@ -438,9 +441,66 @@ internal class SharedBackdrop(private val scale: Int) {
   }
 
   /**
-   * Draws the synthetic pill surface (downscale/upscale bilinear blur +
-   * dark/light-matched tint + hairline rim) into the bar strip canvas so the
-   * lifted droplet lens refracts the actual navbar pill edge.
+   * Separable clamp-to-edge box blur pass (src -> dst horizontal, dst -> src vertical).
+   * Running 3 passes converges closely to a smooth Gaussian with zero blockiness.
+   */
+  private fun boxBlurPass(src: IntArray, dst: IntArray, w: Int, h: Int, radius: Int) {
+    val r = radius.coerceAtLeast(1)
+    val div = 2 * r + 1
+    for (y in 0 until h) {
+      val row = y * w
+      var sr = 0
+      var sg = 0
+      var sb = 0
+      var sa = 0
+      for (i in -r..r) {
+        val c = src[row + i.coerceIn(0, w - 1)]
+        sa += (c ushr 24) and 0xFF
+        sr += (c ushr 16) and 0xFF
+        sg += (c ushr 8) and 0xFF
+        sb += c and 0xFF
+      }
+      for (x in 0 until w) {
+        dst[row + x] =
+          ((sa / div) shl 24) or ((sr / div) shl 16) or ((sg / div) shl 8) or (sb / div)
+        val addC = src[row + (x + r + 1).coerceIn(0, w - 1)]
+        val subC = src[row + (x - r).coerceIn(0, w - 1)]
+        sa += ((addC ushr 24) and 0xFF) - ((subC ushr 24) and 0xFF)
+        sr += ((addC ushr 16) and 0xFF) - ((subC ushr 16) and 0xFF)
+        sg += ((addC ushr 8) and 0xFF) - ((subC ushr 8) and 0xFF)
+        sb += (addC and 0xFF) - (subC and 0xFF)
+      }
+    }
+    for (x in 0 until w) {
+      var sr = 0
+      var sg = 0
+      var sb = 0
+      var sa = 0
+      for (i in -r..r) {
+        val c = dst[i.coerceIn(0, h - 1) * w + x]
+        sa += (c ushr 24) and 0xFF
+        sr += (c ushr 16) and 0xFF
+        sg += (c ushr 8) and 0xFF
+        sb += c and 0xFF
+      }
+      for (y in 0 until h) {
+        src[y * w + x] =
+          ((sa / div) shl 24) or ((sr / div) shl 16) or ((sg / div) shl 8) or (sb / div)
+        val addC = dst[(y + r + 1).coerceIn(0, h - 1) * w + x]
+        val subC = dst[(y - r).coerceIn(0, h - 1) * w + x]
+        sa += ((addC ushr 24) and 0xFF) - ((subC ushr 24) and 0xFF)
+        sr += ((addC ushr 16) and 0xFF) - ((subC ushr 16) and 0xFF)
+        sg += ((addC ushr 8) and 0xFF) - ((subC ushr 8) and 0xFF)
+        sb += (addC and 0xFF) - (subC and 0xFF)
+      }
+    }
+  }
+
+  /**
+   * Draws the synthetic pill surface (true 3-pass separable Gaussian blur on a
+   * smooth 0.5x buffer + dark/light-matched tint + crisp native-res hairline rim)
+   * into the bar strip canvas so the lifted droplet lens refracts the navbar pill
+   * and surrounding background cleanly.
    */
   private fun drawSyntheticPill(
     canvas: Canvas,
@@ -461,14 +521,16 @@ internal class SharedBackdrop(private val scale: Int) {
     val radius = (bottom - top) / 2f
     pillRect.set(left, top, right, bottom)
     val blurPx = blurDp * density / s
-    if (blurPx >= 1f) {
-      val margin = (blurPx * 2f).toInt() + 4
+    if (blurPx >= 0.75f) {
+      val margin = ceil(blurPx * 2.5f).toInt() + 4
       val srcL = max(0, left.toInt() - margin)
       val srcT = max(0, top.toInt() - margin)
       val srcR = min(bgBmp.width, ceil(right).toInt() + margin)
       val srcB = min(bgBmp.height, ceil(bottom).toInt() + margin)
       if (srcR > srcL && srcB > srcT) {
-        val factor = 4
+        // Use 0.5x scratch buffer at native 1x capture (1.0x if already downscaled)
+        // followed by a 3-pass separable Gaussian box blur — smooth & 4x faster.
+        val factor = if (scale == 1) 2 else 1
         val smallW = max(1, (srcR - srcL) / factor)
         val smallH = max(1, (srcB - srcT) / factor)
         var tmp = smallBmp
@@ -478,10 +540,19 @@ internal class SharedBackdrop(private val scale: Int) {
           smallBmp = tmp
           smallCanvas = Canvas(tmp)
         }
+        val needed = smallW * smallH
+        if (blurPixels.size < needed) {
+          blurPixels = IntArray(needed)
+          blurTmp = IntArray(needed)
+        }
         val sc = smallCanvas ?: return
         smallSrcRect.set(srcL, srcT, srcR, srcB)
         smallDstRect.set(0f, 0f, smallW.toFloat(), smallH.toFloat())
         sc.drawBitmap(bgBmp, smallSrcRect, smallDstRect, filterPaint)
+        val blurR = (blurPx / factor * 0.9f).roundToInt().coerceIn(1, 14)
+        tmp.getPixels(blurPixels, 0, smallW, 0, 0, smallW, smallH)
+        repeat(3) { boxBlurPass(blurPixels, blurTmp, smallW, smallH, blurR) }
+        tmp.setPixels(blurPixels, 0, smallW, 0, 0, smallW, smallH)
         pillPath.reset()
         pillPath.addRoundRect(pillRect, radius, radius, Path.Direction.CW)
         drawDstRect.set(srcL.toFloat(), srcT.toFloat(), srcR.toFloat(), srcB.toFloat())
@@ -542,6 +613,8 @@ internal class SharedBackdrop(private val scale: Int) {
     smallBmp?.recycle()
     smallBmp = null
     smallCanvas = null
+    blurPixels = IntArray(0)
+    blurTmp = IntArray(0)
     barRectValid = false
     barSpecDirty = true
     glassRects.clear()
@@ -562,12 +635,11 @@ internal class SharedBackdrop(private val scale: Int) {
     var lastBarCaptureSynthetic = false
 
     /**
-     * BUILD 11 — strip margin above and below the union of the
-     * glass rects: the refraction mirror band's reach
-     * (iLens * 3 * 0.35 = ~11.6dp) plus the chain blur radius
-     * (3.3dp at the build 10 default), rounded up to 16dp.
+     * Strip margin above and below the union of the glass rects so the
+     * enlarged lifted lens (+12dp overhang over the bar) always has crisp
+     * background pixels available above and below.
      */
-    const val STRIP_MARGIN_DP = 16f
+    const val STRIP_MARGIN_DP = 32f
 
     /** BUILD 11 — strip-height quantisation bucket, in dp. */
     const val STRIP_BUCKET_DP = 16f

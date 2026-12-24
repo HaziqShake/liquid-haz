@@ -32,6 +32,7 @@ import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import expo.modules.kotlin.AppContext
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 internal object GlassDebugState {
@@ -70,7 +71,7 @@ class GlassView(context: Context, appContext: AppContext) : View(context),
   companion object {
     private const val TAG = "GlassView"
     const val OUTSET_DP = 24f
-    const val CAPTURE_SCALE = 2
+    const val CAPTURE_SCALE = 1
 
     const val DEFAULT_MODE = "bar"
     const val DEFAULT_GLOW_STRENGTH = 0.65f
@@ -232,8 +233,12 @@ class GlassView(context: Context, appContext: AppContext) : View(context),
     val cap = shared ?: return true
 
     if (viewRectInRoot(curRect)) {
-      cap.updateRect(this, curRect)
-      if (mode == "bar") {
+      if (mode == "droplet") {
+        // Expand strip rect to match the enlarged/stretched lifted lens.
+        visualRectInRoot(scratchRect)
+        cap.updateRect(this, scratchRect)
+      } else {
+        cap.updateRect(this, curRect)
         val outsetPx = (OUTSET_DP * resources.displayMetrics.density).roundToInt()
         val insetL = curRect.left + outsetPx
         val insetT = curRect.top + outsetPx
@@ -358,7 +363,7 @@ class GlassView(context: Context, appContext: AppContext) : View(context),
   private fun viewRectInRoot(out: Rect): Boolean =
     layoutRectInRootFrom(this, out)
 
-  // Computes scale-free layout coordinates in root pixels (ignoring hold scale transform).
+  // Computes scale-free layout coordinates in root pixels (used for stable barRectPx).
   private fun layoutRectInRootFrom(start: View, out: Rect): Boolean {
     val root = rootView ?: return false
     var x = 0f
@@ -380,9 +385,41 @@ class GlassView(context: Context, appContext: AppContext) : View(context),
     return true
   }
 
+  // Computes true screen-space bounding box including ancestor scaleX/scaleY
+  // (lift expansion, drag squash/stretch, and bar press scale) so the droplet
+  // samples 1:1 aligned background + navbar pill pixels with zero stretching.
+  private fun visualRectInRoot(out: Rect): Boolean {
+    val root = rootView ?: return false
+    if (width <= 0 || height <= 0) return false
+    var cx = width * 0.5f
+    var cy = height * 0.5f
+    var totalSx = 1f
+    var totalSy = 1f
+    var node: View? = this
+    while (node != null && node !== root) {
+      val parent = node.parent as? View ?: return false
+      cx = node.left + node.translationX + node.pivotX + (cx - node.pivotX) * node.scaleX - parent.scrollX
+      cy = node.top + node.translationY + node.pivotY + (cy - node.pivotY) * node.scaleY - parent.scrollY
+      totalSx *= node.scaleX
+      totalSy *= node.scaleY
+      node = parent
+    }
+    if (node !== root) return false
+    val halfW = width * 0.5f * abs(totalSx)
+    val halfH = height * 0.5f * abs(totalSy)
+    out.set(
+      (cx - halfW).roundToInt(),
+      (cy - halfH).roundToInt(),
+      (cx + halfW).roundToInt(),
+      (cy + halfH).roundToInt(),
+    )
+    return out.width() > 0 && out.height() > 0
+  }
+
   private fun viewRectInBitmap(bmp: Bitmap, out: Rect, originY: Int? = null): Boolean {
     val origin = originY ?: (shared?.bitmapOriginY() ?: 0)
-    if (!layoutRectInRootFrom(this, scratchRect)) return false
+    val ok = if (mode == "droplet") visualRectInRoot(scratchRect) else layoutRectInRootFrom(this, scratchRect)
+    if (!ok) return false
     val left = scratchRect.left / CAPTURE_SCALE
     val top = (scratchRect.top - origin) / CAPTURE_SCALE
     val right = scratchRect.right / CAPTURE_SCALE
@@ -395,6 +432,48 @@ class GlassView(context: Context, appContext: AppContext) : View(context),
       bottom.coerceIn(0, bmp.height),
     )
     return out.width() > 0 && out.height() > 0
+  }
+
+  // Draws the exact screen-aligned sub-rect of bmp into canvas proportionally,
+  // preventing stretching if OUTSET extends past the bottom edge of the screen.
+  private fun drawMappedBackdrop(
+    canvas: Canvas,
+    bmp: Bitmap,
+    originY: Int,
+    dstW: Int,
+    dstH: Int,
+  ): Boolean {
+    val ok = if (mode == "droplet") visualRectInRoot(scratchRect) else layoutRectInRootFrom(this, scratchRect)
+    if (!ok) return false
+    val rawL = scratchRect.left.toFloat() / CAPTURE_SCALE
+    val rawT = (scratchRect.top - originY).toFloat() / CAPTURE_SCALE
+    val rawR = scratchRect.right.toFloat() / CAPTURE_SCALE
+    val rawB = (scratchRect.bottom - originY).toFloat() / CAPTURE_SCALE
+    val rawW = rawR - rawL
+    val rawH = rawB - rawT
+    if (rawW <= 0f || rawH <= 0f) return false
+
+    val clL = rawL.coerceIn(0f, bmp.width.toFloat())
+    val clT = rawT.coerceIn(0f, bmp.height.toFloat())
+    val clR = rawR.coerceIn(0f, bmp.width.toFloat())
+    val clB = rawB.coerceIn(0f, bmp.height.toFloat())
+    if (clR <= clL || clB <= clT) return false
+
+    srcRect.set(
+      clL.toInt().coerceIn(0, bmp.width),
+      clT.toInt().coerceIn(0, bmp.height),
+      ceil(clR).toInt().coerceIn(0, bmp.width),
+      ceil(clB).toInt().coerceIn(0, bmp.height),
+    )
+    if (srcRect.width() <= 0 || srcRect.height() <= 0) return false
+    dstRect.set(
+      ((clL - rawL) * dstW / rawW).roundToInt(),
+      ((clT - rawT) * dstH / rawH).roundToInt(),
+      ((clR - rawL) * dstW / rawW).roundToInt(),
+      ((clB - rawT) * dstH / rawH).roundToInt(),
+    )
+    canvas.drawBitmap(bmp, srcRect, dstRect, null)
+    return true
   }
 
   override fun draw(canvas: Canvas) {
@@ -422,14 +501,16 @@ class GlassView(context: Context, appContext: AppContext) : View(context),
 
     val activeBarBmp = if (mode == "droplet") shared?.barBitmap?.takeUnless { it.isRecycled } else null
     val bmp = activeBarBmp ?: shared?.bitmap
-    val originY = if (activeBarBmp != null) shared?.barBitmapOriginY() else shared?.bitmapOriginY()
+    val originY = (if (activeBarBmp != null) shared?.barBitmapOriginY() else shared?.bitmapOriginY()) ?: 0
     val node = effectNode
     val activeShader = shaderForMode()
     if (bmp != null && !bmp.isRecycled && node != null && activeShader != null) {
       node.setPosition(0, 0, w, h)
       val rec = node.beginRecording()
-      if (!viewRectInBitmap(bmp, srcRect, originY)) {
+      if (!drawMappedBackdrop(rec, bmp, originY, w, h)) {
         srcRect.set(0, 0, bmp.width, bmp.height)
+        dstRect.set(0, 0, w, h)
+        rec.drawBitmap(bmp, srcRect, dstRect, null)
       }
       val rectText = "${srcRect.left},${srcRect.top},${srcRect.right},${srcRect.bottom}"
       if (mode == "droplet") {
@@ -441,9 +522,6 @@ class GlassView(context: Context, appContext: AppContext) : View(context),
       }
       GlassDebugState.heldAnim = "%.2f".format(heldAnim)
       GlassDebugState.lastMode = mode
-
-      dstRect.set(0, 0, w, h)
-      rec.drawBitmap(bmp, srcRect, dstRect, null)
       node.endRecording()
 
       if (effectDirty || cachedEffect == null || w != lastEffectW || h != lastEffectH) {
@@ -584,11 +662,11 @@ half4 main(float2 position) {
         float bevelShift = 0.0;
         if (depthDp < bevelH) {
             float tb = (bevelH - depthDp) / bevelH;
-            bevelShift = min((bevelH - depthDp) / sqrt(max(0.0001, 1.0 - tb * tb)), 30.0);
+            bevelShift = min((bevelH - depthDp) / sqrt(max(0.002, 1.0 - tb * tb)), 30.0);
         }
         float bendGateD = glowStrength <= 0.0 ? 0.0 : 1.0;
         float2 dropUv = clamp(
-            position + n2 * (bevelShift * density * 0.32 * bendGateD),
+            position + n2 * (bevelShift * density * 0.26 * bendGateD),
             float2(0.0),
             resolution - 1.0
         );

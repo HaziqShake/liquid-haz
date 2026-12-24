@@ -4,10 +4,11 @@
  *
  * Implements the exact measured iOS 26/27 `UITabBarController` lifted-lens
  * (`_UILiquidLensView`) architecture documented in our case study:
- * - Additive `+16dp` lift expansion (`+8dp` every side) instead of uniform
- *   scaling, gated behind `HOLD_DELAY_MS` (`150ms`) on touch-down (skipping the
- *   delay immediately on drag start) so quick taps never zoom, rising on the
- *   UIKit critically damped `0.25s` spring (`stiffness: 632, damping: 50.3`).
+ * - Additive `+32dp` lift expansion (`+16dp` every side of the resting
+ *   droplet => `+12dp` background overhang above & below the navbar pill),
+ *   gated behind `HOLD_DELAY_MS` (`150ms`) on touch-down (skipping the delay
+ *   immediately on drag start) so quick taps never zoom, rising on the UIKit
+ *   critically damped `0.25s` spring (`stiffness: 632, damping: 50.3`).
  * - Independent `platterOpacity`: `1 - lift` on rise, critically damped `0.40s`
  *   spring return on release.
  * - Whole-bar press growth (`+14.58dp` width on `ω=17.63, ζ=0.593`) plus
@@ -59,8 +60,8 @@ const LABEL_GAP = 2;
 
 const HOLD_DELAY_MS = 150;
 
-// Exact measured iOS 27 `_UILiquidLensView` geometry constants (Codename One + liquid_glass_widgets).
-const LIFT_ADD_DP = 16; // +8dp on every edge (additive, NOT uniform scale)
+// Measured iOS 27 `_UILiquidLensView` lifted lens geometry, enlarged for clear background overhang.
+const LIFT_ADD_DP = 32; // +16dp every edge of resting droplet => +12dp above & below the navbar pill
 const CONTENT_MAGNIFICATION = 0.16; // 1.16x active content inside lifted lens
 const BAR_PRESS_GROW_DP = 14.58; // whole-bar width growth while pressed
 const BAR_PRESS_BRIGHTEN = 11 / 255; // +11 levels luminance lift while lifted
