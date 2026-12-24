@@ -7,9 +7,9 @@
 //
 // Optical displacement model adapted from react-native-liquid-glassmorphism
 // and Anivio GlassBarShader.kt (GPL-3.0); tuned for crisp iOS 26 Liquid Glass
-// optics with Cauchy chromatic aberration across the beveled refraction bands,
-// interior color vibrancy, continuous hairline Fresnel rim with prismatic
-// diffraction, dual-corner specular lips, and ambient scene caustic bounce.
+// optics with coherent single-sample refraction (no chromatic aberration),
+// interior color vibrancy, continuous hairline Fresnel rim, dual-corner
+// specular lips, and ambient scene caustic bounce.
 
 package expo.modules.liquidglassrefraction
 
@@ -111,6 +111,7 @@ class GlassView(context: Context, appContext: AppContext) : View(context),
   private var lastEffectH = -1
 
   private var shared: SharedBackdrop? = null
+  private val cachedDensity: Float = resources.displayMetrics.density
   private var lastHash = 0
   private var haveGoodCapture = false
   private var effectDrawnLogged = false
@@ -131,6 +132,17 @@ class GlassView(context: Context, appContext: AppContext) : View(context),
   init {
     setWillNotDraw(false)
     setBackgroundColor(Color.TRANSPARENT)
+  }
+
+  private fun isDropletVisible(): Boolean {
+    if (heldTarget > 0.5f || heldAnim > 0.005f) return true
+    val root = rootView ?: return false
+    var node: View? = this
+    while (node != null && node !== root) {
+      if (node.alpha <= 0.005f || node.visibility != View.VISIBLE) return false
+      node = node.parent as? View
+    }
+    return true
   }
 
   fun setMode(value: String) {
@@ -232,6 +244,12 @@ class GlassView(context: Context, appContext: AppContext) : View(context),
     val root = rootView ?: return true
     val cap = shared ?: return true
 
+    // Skip all droplet capture, blur, and hashing work when resting at alpha == 0.
+    if (mode == "droplet" && !isDropletVisible()) {
+      cap.removeRect(this)
+      return true
+    }
+
     if (viewRectInRoot(curRect)) {
       if (mode == "droplet") {
         // Expand strip rect to match the enlarged/stretched lifted lens.
@@ -239,7 +257,7 @@ class GlassView(context: Context, appContext: AppContext) : View(context),
         cap.updateRect(this, scratchRect)
       } else {
         cap.updateRect(this, curRect)
-        val outsetPx = (OUTSET_DP * resources.displayMetrics.density).roundToInt()
+        val outsetPx = (OUTSET_DP * cachedDensity).roundToInt()
         val insetL = curRect.left + outsetPx
         val insetT = curRect.top + outsetPx
         val insetR = curRect.right - outsetPx
@@ -485,6 +503,7 @@ class GlassView(context: Context, appContext: AppContext) : View(context),
     val w = width
     val h = height
     if (w <= 0 || h <= 0 || !canvas.isHardwareAccelerated) return
+    if (mode == "droplet" && !isDropletVisible()) return
 
     if (heldAnim != heldTarget) {
       val now = SystemClock.uptimeMillis()
@@ -570,7 +589,7 @@ class GlassView(context: Context, appContext: AppContext) : View(context),
   }
 
   private fun buildEffect(shader: RuntimeShader, w: Int, h: Int): RenderEffect? {
-    val density = resources.displayMetrics.density
+    val density = cachedDensity
     val isDroplet = mode == "droplet"
     val mag = if (isDroplet) 1f + (magnification - 1f) * heldAnim else 1f
 
@@ -639,11 +658,10 @@ half4 main(float2 position) {
     half lightMode = clamp((tintLum - 0.3) * 2.5, 0.0, 1.0);
 
     // Droplet (lifted/held iOS 27 _UILiquidLensView): exact GlassLensBlend
-    // optics — circular-bevel outward displacement (h=11.2dp, max 30dp), outer
-    // lower soft shadow in the OUTSET band, adaptive legibility floor (prevents
-    // white-on-white in dark mode and black-on-black in light mode), rounded-end
-    // shade (0.05 across 8dp), 0.5dp dark inner ring (0.30), vertical-biased
-    // rim highlight (22/255 + 40/255*|ny|), and subtle interior brightening.
+    // optics — single-sample circular-bevel outward displacement (h=11.2dp, max 30dp),
+    // outer lower soft shadow in the OUTSET band, soft adaptive legibility floor,
+    // rounded-end shade (0.05 across 8dp), 0.5dp dark inner ring (0.30),
+    // vertical-biased rim highlight (22/255 + 40/255*|ny|), and subtle interior lift.
     if (isDroplet > 0.5) {
         float depthDp = max(-d, 0.0) / max(density, 0.5);
         float outDp = max(d, 0.0) / max(density, 0.5);
@@ -665,17 +683,12 @@ half4 main(float2 position) {
             bevelShift = min((bevelH - depthDp) / sqrt(max(0.002, 1.0 - tb * tb)), 30.0);
         }
         float bendGateD = glowStrength <= 0.0 ? 0.0 : 1.0;
-        float2 dropDisp = n2 * (bevelShift * density * 0.26 * bendGateD);
-        // Cauchy chromatic aberration along the lens bevel (R bends least, B most; 0 at center).
-        float2 dropCa = dropDisp * (0.14 * clamp(glowStrength, 0.0, 1.5));
-        float2 dUvR = clamp(position + dropDisp - dropCa, float2(0.0), resolution - 1.0);
-        float2 dUvG = clamp(position + dropDisp,          float2(0.0), resolution - 1.0);
-        float2 dUvB = clamp(position + dropDisp + dropCa, float2(0.0), resolution - 1.0);
-        half3 dropTr = half3(
-            backdrop.eval(dUvR).r,
-            backdrop.eval(dUvG).g,
-            backdrop.eval(dUvB).b
+        float2 dropUv = clamp(
+            position + n2 * (bevelShift * density * 0.26 * bendGateD),
+            float2(0.0),
+            resolution - 1.0
         );
+        half3 dropTr = backdrop.eval(dropUv).rgb;
         half dropLum = dot(dropTr, half3(0.2126, 0.7152, 0.0722));
         half3 dropVib = clamp(mix(half3(dropLum), dropTr, 1.18), 0.0, 1.0);
 
@@ -692,16 +705,11 @@ half4 main(float2 position) {
         half brightLift = mix(10.0 / 255.0, 4.0 / 255.0, lightMode);
         half3 dropCol = dropSurf * endShade + half3(brightLift);
 
-        // Vertical-biased inner rim highlight with subtle prismatic diffraction.
+        // Vertical-biased inner rim highlight right inside the dark ring.
         float pastRing = depthDp - 0.5;
         if (pastRing >= 0.0) {
             float rimLight = ((22.0 / 255.0) + (40.0 / 255.0) * abs(n2.y)) * exp(-pastRing / 0.6);
-            half3 rimCa = half3(
-                1.0 + 0.16 * n2.x * glowStrength,
-                1.0,
-                1.0 - 0.16 * n2.x * glowStrength
-            );
-            dropCol += rimCa * rimLight;
+            dropCol += half3(rimLight);
         }
 
         // Crisp dark inner outline ring (OUTLINE = 0.30, 0.5dp wide).
@@ -741,19 +749,10 @@ half4 main(float2 position) {
 
     float2 magBase = magnification == 1.0 ? position : b + (position - b) / magnification;
     float2 clampedBase = clamp(magBase, float2(0.0), resolution - 1.0);
-    float2 totalDisp = disp + reflDisp;
+    float2 uv = clamp(magBase - disp - reflDisp, float2(0.0), resolution - 1.0);
 
-    // Optical chromatic aberration across the navbar pill rim refraction & diffraction band.
-    float2 caShift = totalDisp * (0.18 * clamp(glowStrength, 0.0, 1.5));
-    float2 uvR = clamp(magBase - totalDisp + caShift, float2(0.0), resolution - 1.0);
-    float2 uvG = clamp(magBase - totalDisp,           float2(0.0), resolution - 1.0);
-    float2 uvB = clamp(magBase - totalDisp - caShift, float2(0.0), resolution - 1.0);
-
-    half3 refracted = half3(
-        backdrop.eval(uvR).r,
-        backdrop.eval(uvG).g,
-        backdrop.eval(uvB).b
-    );
+    // Single coherent sample (clean glass, zero chromatic fringe).
+    half3 refracted = backdrop.eval(uv).rgb;
     half3 baseSample = backdrop.eval(clampedBase).rgb;
 
     float depth = max(-d, 0.0) / max(density, 0.5);
@@ -763,8 +762,7 @@ half4 main(float2 position) {
     float rimBR = clamp(dot(n2, brDir), 0.0, 1.0);
 
     // Outer bar: frosted-clear iOS 26/27 Liquid Glass with vibrancy, continuous
-    // hairline Fresnel rim with prismatic diffraction, dual-corner specular lips,
-    // and subtle scene caustic.
+    // hairline Fresnel rim, dual-corner specular lips, and subtle scene caustic.
     half3 transmitted = mix(baseSample, refracted, bend);
     half lum = dot(transmitted, half3(0.2126, 0.7152, 0.0722));
     half satBoost = mix(1.38, 1.22, lightMode);
@@ -791,14 +789,8 @@ half4 main(float2 position) {
         float outlineL = exp(-(oDist * oDist)) * 0.17 * sideW;
         float hDistL = depth / 0.75;
         float hairL = exp(-(hDistL * hDistL)) * (0.35 + 0.65 * diagSpec) * 0.24;
-        half3 diffL = half3(
-            1.0 + 0.20 * n2.x * glowStrength,
-            1.0,
-            1.0 - 0.20 * n2.x * glowStrength
-        );
         half3 lightCol = surfaceL
-            + half3(specBand * 0.14 * (0.6 + 0.4 * glowStrength) + topGlowL)
-            + diffL * hairL
+            + half3(specBand * 0.14 * (0.6 + 0.4 * glowStrength) + topGlowL + hairL)
             - half3(outlineL);
         return half4(clamp(lightCol, 0.0, 1.0) * coverage, coverage);
     }
@@ -818,13 +810,8 @@ half4 main(float2 position) {
     float hDist = depth / 0.85;
     float hairRim = exp(-(hDist * hDist));
     half3 rimTint = mix(half3(1.0), mix(vib, accentColor, 0.20), 0.25);
-    half3 diffD = half3(
-        1.0 + 0.24 * n2.x * glowStrength,
-        1.0,
-        1.0 - 0.24 * n2.x * glowStrength
-    );
     color += rimTint * sheenRim * diagSpec * 0.30 * glowStrength;
-    color += diffD * hairRim * diagSpec * (0.22 + 0.26 * glowStrength);
+    color += half3(1.0) * hairRim * diagSpec * (0.22 + 0.26 * glowStrength);
 
     return half4(clamp(color, 0.0, 1.0) * coverage, coverage);
 }

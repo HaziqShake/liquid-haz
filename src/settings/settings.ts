@@ -26,6 +26,8 @@ export interface NavbarSettings {
   shrunkWidthPct: number;
   /** Height the bar shrinks to when labels collapse, in dp. */
   shrunkHeight: number;
+  /** Lite mode: opaque navbar & lens with zero refraction or frost (keeps identical motion & 1.16x lens icon zoom). */
+  liteMode: boolean;
 }
 
 export const DEFAULT_SETTINGS: NavbarSettings = {
@@ -38,4 +40,5 @@ export const DEFAULT_SETTINGS: NavbarSettings = {
   barWidthPct: 0.9,
   shrunkWidthPct: 0.7,
   shrunkHeight: 50,
+  liteMode: false,
 };

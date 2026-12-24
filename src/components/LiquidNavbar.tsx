@@ -60,8 +60,10 @@ const LABEL_GAP = 2;
 
 const HOLD_DELAY_MS = 150;
 
-// Measured iOS 27 `_UILiquidLensView` lifted lens geometry, enlarged for clear background overhang.
-const LIFT_ADD_DP = 32; // +16dp every edge of resting droplet => +12dp above & below the navbar pill
+// Enlarged lifted lens geometry, scaled proportionally between expanded (64dp -> 88dp)
+// and shrunk (50dp -> 64dp) bar heights so both states look balanced.
+const LIFT_ADD_FULL_DP = 32; // +16dp every edge of resting droplet => +12dp above & below 64dp bar
+const LIFT_ADD_SHRUNK_DP = 22; // +11dp every edge of resting droplet => +7dp above & below 50dp bar
 const CONTENT_MAGNIFICATION = 0.16; // 1.16x active content inside lifted lens
 const BAR_PRESS_GROW_DP = 14.58; // whole-bar width growth while pressed
 const BAR_PRESS_BRIGHTEN = 11 / 255; // +11 levels luminance lift while lifted
@@ -85,8 +87,6 @@ const GLIDE_PEAK_X = 0.16;
 const GLIDE_PEAK_Y = 0.19;
 const HOLD_PEAK_X = 0.11;
 const HOLD_PEAK_Y = 0.13;
-const MAX_EDGE_SQUASH_X = 0.14;
-const MAX_EDGE_SQUASH_Y = 0.16;
 const LAG_HALF_SLOTS = 0.36; // lag (in tab slots) where drag deformation hits 50% of max
 const DRAG_LAG_STRETCH_X = 0.62; // fast whip hits ~1.42x wide
 const DRAG_LAG_SQUASH_Y = 0.42; // fast whip hits ~0.71x tall
@@ -526,7 +526,6 @@ export function LiquidNavbar({
   const downY = useSharedValue(0);
   const fingerPos = useSharedValue(selectedIndex);
   const dragActive = useSharedValue(0);
-  const edgeOvershoot = useSharedValue(0);
   const dragStartPos = useSharedValue(0);
   const dragStartSlot = useSharedValue(0);
   const movedDistance = useSharedValue(0);
@@ -544,7 +543,6 @@ export function LiquidNavbar({
       dragStartSlot.value = barWidth.value / tabs.length;
       fingerPos.value = dropletPos.value;
       dragActive.value = 1;
-      edgeOvershoot.value = 0;
       deformX.value = withTiming(0, { duration: 60 });
       deformY.value = withTiming(0, { duration: 60 });
       movedDistance.value = 0;
@@ -629,8 +627,6 @@ export function LiquidNavbar({
       // dropletPos chases it on DRAG_FOLLOW_SPRING. Steady-state lag is strictly
       // proportional to drag speed (with zero cancelled withSequence timers!).
       fingerPos.value = clamped;
-      edgeOvershoot.value =
-        rawNext < 0 ? -rawNext : rawNext > maxPos ? rawNext - maxPos : 0;
       dropletPos.value = withSpring(clamped, DRAG_FOLLOW_SPRING);
 
       // During scrubs, touch glow rides the lens center (matches Tabs.java).
@@ -650,7 +646,6 @@ export function LiquidNavbar({
           : Math.round(Math.max(0, Math.min(tabs.length - 1, rawFinger)));
       fingerPos.value = target;
       dragActive.value = withSpring(0, STRETCH_SETTLE_SPRING);
-      edgeOvershoot.value = withSpring(0, STRETCH_SETTLE_SPRING);
       // Skip duplicating tap glide deform if the lens was just actively dragged.
       if (movedDistance.value < 4) {
         startGlide(target);
@@ -669,7 +664,6 @@ export function LiquidNavbar({
       draggingSv.value = false;
       releaseLift();
       dragActive.value = withSpring(0, STRETCH_SETTLE_SPRING);
-      edgeOvershoot.value = withSpring(0, STRETCH_SETTLE_SPRING);
       if (gestureEnded.value || !panOwned.value) return;
       fingerPos.value = activatedSv.value;
       startGlide(activatedSv.value);
@@ -679,7 +673,6 @@ export function LiquidNavbar({
     'worklet';
     draggingSv.value = false;
     dragActive.value = withTiming(0, { duration: 60 });
-    edgeOvershoot.value = withTiming(0, { duration: 60 });
     releaseLift();
     const slot = barWidth.value / tabs.length;
     const target = Math.max(0, Math.min(tabs.length - 1, Math.floor(event.x / slot)));
@@ -726,8 +719,8 @@ export function LiquidNavbar({
     dropletRectFor(barWidth.value, barHeight.value, dropletPos.value, tabs.length),
   );
 
-  // Compute additive +16dp expansion (+8dp every side) + continuous spring-lag
-  // drag deformation + momentum stop bulge + edge wall compression.
+  // Compute proportional additive expansion (32dp expanded / 22dp shrunk) +
+  // continuous spring-lag drag deformation + momentum stop bulge (no corner squish).
   const lensTransform = useDerivedValue(() => {
     'worklet';
     const rect = dropletRect.value;
@@ -744,18 +737,15 @@ export function LiquidNavbar({
     const dragSX = dirSign * norm * DRAG_LAG_STRETCH_X;
     const dragSY = -dirSign * norm * DRAG_LAG_SQUASH_Y;
 
-    // Soft meniscus wall compression when pulling past bar ends.
-    const over = edgeOvershoot.value;
-    const edgeSX = -Math.min(MAX_EDGE_SQUASH_X, over * 0.22);
-    const edgeSY = Math.min(MAX_EDGE_SQUASH_Y, over * 0.24);
-
-    const liftAdd = LIFT_ADD_DP * lift.value;
+    const liftAddDp =
+      LIFT_ADD_SHRUNK_DP + (LIFT_ADD_FULL_DP - LIFT_ADD_SHRUNK_DP) * labelFraction.value;
+    const liftAdd = liftAddDp * lift.value;
     const addSx = (rect.width + liftAdd) / rect.width;
     const addSy = (rect.height + liftAdd) / rect.height;
-    const scaleX = Math.max(0.62, addSx * (1 + dx + holdDeformX.value + dragSX + edgeSX));
-    const scaleY = Math.max(0.55, addSy * (1 + dy + holdDeformY.value + dragSY + edgeSY));
+    const scaleX = Math.max(0.62, addSx * (1 + dx + holdDeformX.value + dragSX));
+    const scaleY = Math.max(0.55, addSy * (1 + dy + holdDeformY.value + dragSY));
     const leadX = dx > 0 ? moveDir.value * (dx / GLIDE_PEAK_X) * LEAD_PX : 0;
-    return { rect, scaleX, scaleY, leadX, dragSX, dragSY, edgeSX, edgeSY };
+    return { rect, scaleX, scaleY, leadX, dragSX, dragSY };
   });
 
   const dropletFrameStyle = useAnimatedStyle(() => {
@@ -794,7 +784,7 @@ export function LiquidNavbar({
   });
 
   const restingPlatterStyle = useAnimatedStyle(() => {
-    const { rect, leadX, dragSX, dragSY, edgeSX, edgeSY } = lensTransform.value;
+    const { rect, leadX, dragSX, dragSY } = lensTransform.value;
     const dx = deformX.value;
     const dy = deformY.value;
     return {
@@ -805,8 +795,8 @@ export function LiquidNavbar({
       transform: [
         { translateX: rect.left + leadX },
         { translateY: rect.top },
-        { scaleX: Math.max(0.62, 1 + dx + dragSX + edgeSX) },
-        { scaleY: Math.max(0.55, 1 + dy + dragSY + edgeSY) },
+        { scaleX: Math.max(0.62, 1 + dx + dragSX) },
+        { scaleY: Math.max(0.55, 1 + dy + dragSY) },
       ],
     };
   });
@@ -823,13 +813,15 @@ export function LiquidNavbar({
     opacity: lift.value,
   }));
 
+  const lite = settings.liteMode;
+  const useRefraction = HAS_REFRACTION && !lite;
   const dark = settings.mode === 'dark';
   const tintMix = dark
     ? DARK_TINT_MIX
     : Math.min(1, 0.65 + settings.legibilityVeil * 1.1);
   const effectiveVeil = dark
     ? settings.legibilityVeil
-    : HAS_REFRACTION
+    : useRefraction
       ? 0
       : settings.legibilityVeil * 0.45;
 
@@ -840,8 +832,18 @@ export function LiquidNavbar({
   const iconActive = dark ? '#FFFFFF' : '#111111';
   const iconInactive = dark ? 'rgba(255,255,255,0.68)' : 'rgba(0,0,0,0.58)';
   const veilColor = dark ? '#000000' : '#FFFFFF';
-  const restPillColor = dark ? 'rgba(255,255,255,0.15)' : 'rgba(0,0,0,0.125)';
+  const restPillColor = lite
+    ? dark
+      ? 'rgba(255,255,255,0.14)'
+      : 'rgba(0,0,0,0.09)'
+    : dark
+      ? 'rgba(255,255,255,0.15)'
+      : 'rgba(0,0,0,0.125)';
   const fallbackFill = dark ? 'rgba(28,28,32,0.34)' : 'rgba(245,245,250,0.62)';
+  const liteBarBg = dark ? '#1C1C20' : '#F4F4F7';
+  const liteBarBorder = dark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.10)';
+  const liteLensBg = dark ? '#2E2E34' : '#FFFFFF';
+  const liteLensBorder = dark ? 'rgba(255,255,255,0.20)' : 'rgba(0,0,0,0.12)';
   const shadowOpacity = dark ? 0.28 : 0.14;
   const blurRadiusDp = settings.barBlur * 0.06;
 
@@ -855,9 +857,17 @@ export function LiquidNavbar({
       >
         <GestureDetector gesture={gestures}>
           <Animated.View style={styles.bar}>
-            {/* 1. Bar glass + veil + press brighten + touch glow + perimeter hairline */}
+            {/* 1. Bar surface: opaque (Lite), native AGSL GlassView, or expo-blur fallback */}
             <Animated.View style={[styles.glassContainer, barStyle]}>
-              {HAS_REFRACTION ? (
+              {lite ? (
+                <View
+                  style={[
+                    StyleSheet.absoluteFill,
+                    styles.liteBar,
+                    { backgroundColor: liteBarBg, borderColor: liteBarBorder },
+                  ]}
+                />
+              ) : useRefraction ? (
                 <Animated.View style={[styles.glassFill, barGlassWrapStyle]}>
                   <GlassView
                     style={StyleSheet.absoluteFill}
@@ -882,24 +892,28 @@ export function LiquidNavbar({
                   <View style={[StyleSheet.absoluteFill, { backgroundColor: fallbackFill }]} />
                 </>
               )}
-              <View
-                style={[styles.veil, { backgroundColor: veilColor, opacity: effectiveVeil }]}
-              />
-              {/* Whole-bar +11/255 press brightening (measured iOS 27). */}
-              <Animated.View
-                style={[styles.veil, styles.brightenWhite, barPressBrightenStyle]}
-                pointerEvents="none"
-              />
-              {/* 93dp soft white touch glow clipped inside bar capsule. */}
-              <Animated.View style={[styles.touchGlowWrap, touchGlowStyle]} pointerEvents="none">
-                <TouchGlow />
-              </Animated.View>
-              <EdgeLight
-                intensity={settings.edgeLight}
-                aspect={barAspect}
-                accentHex={accentColor}
-                dark={dark}
-              />
+              {!lite ? (
+                <>
+                  <View
+                    style={[styles.veil, { backgroundColor: veilColor, opacity: effectiveVeil }]}
+                  />
+                  {/* Whole-bar +11/255 press brightening (measured iOS 27). */}
+                  <Animated.View
+                    style={[styles.veil, styles.brightenWhite, barPressBrightenStyle]}
+                    pointerEvents="none"
+                  />
+                  {/* 93dp soft white touch glow clipped inside bar capsule. */}
+                  <Animated.View style={[styles.touchGlowWrap, touchGlowStyle]} pointerEvents="none">
+                    <TouchGlow />
+                  </Animated.View>
+                  <EdgeLight
+                    intensity={settings.edgeLight}
+                    aspect={barAspect}
+                    accentHex={accentColor}
+                    dark={dark}
+                  />
+                </>
+              ) : null}
             </Animated.View>
 
             {/* 2. Resting selection platter (fades out on lift, returns on 0.40s spring). */}
@@ -925,12 +939,23 @@ export function LiquidNavbar({
               />
             </Animated.View>
 
-            {/* 4. Lifted crystal lens (unclipped so GlassView's outer 4dp lower shadow renders!). */}
+            {/* 4. Lifted lens: opaque elevated capsule (Lite), native AGSL GlassView, or fallback */}
             <Animated.View style={[styles.overlayLayer, { zIndex: 3 }]} pointerEvents="none">
               <Animated.View
                 style={[styles.dropletLensHost, dropletFrameStyle, dropletLensOpacityStyle]}
               >
-                {HAS_REFRACTION ? (
+                {lite ? (
+                  <Animated.View
+                    style={[
+                      StyleSheet.absoluteFill,
+                      styles.liteLens,
+                      {
+                        backgroundColor: liteLensBg,
+                        borderColor: liteLensBorder,
+                      },
+                    ]}
+                  />
+                ) : useRefraction ? (
                   <Animated.View style={[styles.dropletGlass, dropletGlassWrapStyle]}>
                     <GlassView
                       style={StyleSheet.absoluteFill}
@@ -1110,5 +1135,18 @@ const styles = StyleSheet.create({
   fallbackLens: {
     borderRadius: 9999,
     borderWidth: 1,
+  },
+  liteBar: {
+    borderRadius: 9999,
+    borderWidth: 1,
+  },
+  liteLens: {
+    borderRadius: 9999,
+    borderWidth: 1,
+    elevation: 6,
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.22,
+    shadowRadius: 10,
   },
 });

@@ -100,45 +100,67 @@ export function SettingsSheet({
         style={{ maxHeight: screenHeight * 0.62 }}
         showsVerticalScrollIndicator={false}
       >
-        <SliderRow
-          label="Blur"
-          value={settings.barBlur}
-          display={String(Math.round(settings.barBlur))}
-          min={0}
-          max={100}
-          step={1}
-          onChange={(v) => set({ barBlur: v })}
-        />
+        <Text style={styles.sectionLabel}>Style</Text>
+        <View style={styles.chips}>
+          {([false, true] as const).map((lite) => {
+            const selected = settings.liteMode === lite;
+            return (
+              <Pressable
+                key={lite ? 'lite' : 'glass'}
+                style={[styles.chip, selected && styles.chipSelected]}
+                onPress={() => set({ liteMode: lite })}
+              >
+                <Text style={[styles.chipText, selected && styles.chipTextSelected]}>
+                  {lite ? 'Lite (Opaque)' : 'Liquid Glass'}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
 
-        <SliderRow
-          label="Refraction"
-          value={settings.refractionStrength}
-          display={settings.refractionStrength.toFixed(2)}
-          min={0}
-          max={1}
-          step={0.01}
-          onChange={(v) => set({ refractionStrength: v })}
-        />
+        {!settings.liteMode ? (
+          <>
+            <SliderRow
+              label="Blur"
+              value={settings.barBlur}
+              display={String(Math.round(settings.barBlur))}
+              min={0}
+              max={100}
+              step={1}
+              onChange={(v) => set({ barBlur: v })}
+            />
 
-        <SliderRow
-          label="Edge light"
-          value={settings.edgeLight}
-          display={settings.edgeLight.toFixed(2)}
-          min={0}
-          max={1}
-          step={0.01}
-          onChange={(v) => set({ edgeLight: v })}
-        />
+            <SliderRow
+              label="Refraction"
+              value={settings.refractionStrength}
+              display={settings.refractionStrength.toFixed(2)}
+              min={0}
+              max={1}
+              step={0.01}
+              onChange={(v) => set({ refractionStrength: v })}
+            />
 
-        <SliderRow
-          label="Veil"
-          value={settings.legibilityVeil}
-          display={settings.legibilityVeil.toFixed(2)}
-          min={0}
-          max={1}
-          step={0.01}
-          onChange={(v) => set({ legibilityVeil: v })}
-        />
+            <SliderRow
+              label="Edge light"
+              value={settings.edgeLight}
+              display={settings.edgeLight.toFixed(2)}
+              min={0}
+              max={1}
+              step={0.01}
+              onChange={(v) => set({ edgeLight: v })}
+            />
+
+            <SliderRow
+              label="Veil"
+              value={settings.legibilityVeil}
+              display={settings.legibilityVeil.toFixed(2)}
+              min={0}
+              max={1}
+              step={0.01}
+              onChange={(v) => set({ legibilityVeil: v })}
+            />
+          </>
+        ) : null}
 
         <Text style={styles.sectionLabel}>Mode</Text>
         <View style={styles.chips}>

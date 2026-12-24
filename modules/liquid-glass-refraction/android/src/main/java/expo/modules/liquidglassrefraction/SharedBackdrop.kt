@@ -421,7 +421,6 @@ internal class SharedBackdrop(private val scale: Int) {
     }
     capturing = true
     return try {
-      barBmp.eraseColor(Color.TRANSPARENT)
       c.drawBitmap(bgBmp, 0f, 0f, null)
       drawSyntheticPill(c, bgBmp, barRectPx, strip.top, tintRgb, tintMix, blurDp, density)
       bar.capturedFrame = frame
@@ -441,12 +440,16 @@ internal class SharedBackdrop(private val scale: Int) {
   }
 
   /**
-   * Separable clamp-to-edge box blur pass (src -> dst horizontal, dst -> src vertical).
+   * Division-free separable clamp-to-edge box blur pass (src -> dst horizontal,
+   * dst -> src vertical) using Q16 fixed-point reciprocal multiplication.
    * Running 3 passes converges closely to a smooth Gaussian with zero blockiness.
    */
   private fun boxBlurPass(src: IntArray, dst: IntArray, w: Int, h: Int, radius: Int) {
-    val r = radius.coerceAtLeast(1)
+    val r = radius.coerceIn(1, 14)
     val div = 2 * r + 1
+    val mul = ((1 shl 16) + div - 1) / div
+    val wm1 = w - 1
+    val hm1 = h - 1
     for (y in 0 until h) {
       val row = y * w
       var sr = 0
@@ -454,7 +457,7 @@ internal class SharedBackdrop(private val scale: Int) {
       var sb = 0
       var sa = 0
       for (i in -r..r) {
-        val c = src[row + i.coerceIn(0, w - 1)]
+        val c = src[row + i.coerceIn(0, wm1)]
         sa += (c ushr 24) and 0xFF
         sr += (c ushr 16) and 0xFF
         sg += (c ushr 8) and 0xFF
@@ -462,9 +465,12 @@ internal class SharedBackdrop(private val scale: Int) {
       }
       for (x in 0 until w) {
         dst[row + x] =
-          ((sa / div) shl 24) or ((sr / div) shl 16) or ((sg / div) shl 8) or (sb / div)
-        val addC = src[row + (x + r + 1).coerceIn(0, w - 1)]
-        val subC = src[row + (x - r).coerceIn(0, w - 1)]
+          (((sa * mul) ushr 16) shl 24) or
+          (((sr * mul) ushr 16) shl 16) or
+          (((sg * mul) ushr 16) shl 8) or
+          ((sb * mul) ushr 16)
+        val addC = src[row + (x + r + 1).coerceIn(0, wm1)]
+        val subC = src[row + (x - r).coerceIn(0, wm1)]
         sa += ((addC ushr 24) and 0xFF) - ((subC ushr 24) and 0xFF)
         sr += ((addC ushr 16) and 0xFF) - ((subC ushr 16) and 0xFF)
         sg += ((addC ushr 8) and 0xFF) - ((subC ushr 8) and 0xFF)
@@ -477,7 +483,7 @@ internal class SharedBackdrop(private val scale: Int) {
       var sb = 0
       var sa = 0
       for (i in -r..r) {
-        val c = dst[i.coerceIn(0, h - 1) * w + x]
+        val c = dst[i.coerceIn(0, hm1) * w + x]
         sa += (c ushr 24) and 0xFF
         sr += (c ushr 16) and 0xFF
         sg += (c ushr 8) and 0xFF
@@ -485,9 +491,12 @@ internal class SharedBackdrop(private val scale: Int) {
       }
       for (y in 0 until h) {
         src[y * w + x] =
-          ((sa / div) shl 24) or ((sr / div) shl 16) or ((sg / div) shl 8) or (sb / div)
-        val addC = dst[(y + r + 1).coerceIn(0, h - 1) * w + x]
-        val subC = dst[(y - r).coerceIn(0, h - 1) * w + x]
+          (((sa * mul) ushr 16) shl 24) or
+          (((sr * mul) ushr 16) shl 16) or
+          (((sg * mul) ushr 16) shl 8) or
+          ((sb * mul) ushr 16)
+        val addC = dst[(y + r + 1).coerceIn(0, hm1) * w + x]
+        val subC = dst[(y - r).coerceIn(0, hm1) * w + x]
         sa += ((addC ushr 24) and 0xFF) - ((subC ushr 24) and 0xFF)
         sr += ((addC ushr 16) and 0xFF) - ((subC ushr 16) and 0xFF)
         sg += ((addC ushr 8) and 0xFF) - ((subC ushr 8) and 0xFF)
@@ -588,28 +597,31 @@ internal class SharedBackdrop(private val scale: Int) {
     }
   }
 
+  private fun resetTarget(target: StripCapture) {
+    target.capturedFrame = -1L
+    target.capturedBgFrame = -1L
+    target.capturedStripTopPx = -1
+    target.capturedStripHeightPx = -1
+  }
+
+  private fun disposeTarget(target: StripCapture) {
+    target.bitmap?.recycle()
+    target.bitmap = null
+    target.canvas = null
+    resetTarget(target)
+    target.stripTopPx = 0
+  }
+
   /** Drop the held frames so the next capture really captures. */
   fun invalidateFrame() {
-    for (target in listOf(bg, bar)) {
-      target.capturedFrame = -1L
-      target.capturedBgFrame = -1L
-      target.capturedStripTopPx = -1
-      target.capturedStripHeightPx = -1
-    }
+    resetTarget(bg)
+    resetTarget(bar)
     barSpecDirty = true
   }
 
   private fun dispose() {
-    for (target in listOf(bg, bar)) {
-      target.bitmap?.recycle()
-      target.bitmap = null
-      target.canvas = null
-      target.capturedFrame = -1L
-      target.capturedBgFrame = -1L
-      target.capturedStripTopPx = -1
-      target.capturedStripHeightPx = -1
-      target.stripTopPx = 0
-    }
+    disposeTarget(bg)
+    disposeTarget(bar)
     smallBmp?.recycle()
     smallBmp = null
     smallCanvas = null
@@ -636,10 +648,10 @@ internal class SharedBackdrop(private val scale: Int) {
 
     /**
      * Strip margin above and below the union of the glass rects so the
-     * enlarged lifted lens (+12dp overhang over the bar) always has crisp
-     * background pixels available above and below.
+     * enlarged lifted lens always has crisp background pixels available
+     * above and below without wasting bitmap height.
      */
-    const val STRIP_MARGIN_DP = 32f
+    const val STRIP_MARGIN_DP = 20f
 
     /** BUILD 11 — strip-height quantisation bucket, in dp. */
     const val STRIP_BUCKET_DP = 16f
