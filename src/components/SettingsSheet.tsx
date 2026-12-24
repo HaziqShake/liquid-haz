@@ -7,7 +7,7 @@ import React from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import Slider from '@react-native-community/slider';
 import { BACKGROUNDS } from '../data/backgrounds';
-import type { NavbarSettings } from '../settings/settings';
+import type { NavbarSettings } from 'liquid-haz';
 import type { UpdateChannel } from '../updates/updateCheck';
 
 interface SettingsSheetProps {

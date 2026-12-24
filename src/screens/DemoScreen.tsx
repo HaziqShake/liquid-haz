@@ -14,12 +14,11 @@ import Animated, {
 } from 'react-native-reanimated';
 import { Books, Compass, Gear, House } from 'phosphor-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { LiquidTabs, type LiquidTabDefinition } from '../components/LiquidTabs';
+import { DEFAULT_SETTINGS, LiquidTabs, type LiquidTabDefinition, type NavbarSettings } from 'liquid-haz';
 import { SettingsSheet } from '../components/SettingsSheet';
 import { UpdateModal } from '../updates/UpdateModal';
 import { useAppUpdate } from '../updates/useAppUpdate';
 import { BACKGROUNDS, findBackground } from '../data/backgrounds';
-import { DEFAULT_SETTINGS, type NavbarSettings } from '../settings/settings';
 
 const TABS: LiquidTabDefinition[] = [
   {

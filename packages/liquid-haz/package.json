@@ -1,0 +1,67 @@
+{
+    "author": "Haziq Mohd Hanif Shaikh",
+    "bugs": {
+        "url": "https://github.com/HaziqShake/liquid-haz/issues"
+    },
+    "description": "Platform-adaptive liquid glass tabs for Expo: custom AGSL refraction on Android, Apple's native tab bar on iOS.",
+    "files": [
+        "src",
+        "android",
+        "expo-module.config.json",
+        "README.md",
+        "LICENSE",
+        "NOTICE"
+    ],
+    "homepage": "https://github.com/HaziqShake/liquid-haz",
+    "keywords": [
+        "expo",
+        "expo-module",
+        "react-native",
+        "liquid-glass",
+        "tab-bar",
+        "navbar",
+        "android",
+        "ios",
+        "agsl",
+        "refraction"
+    ],
+    "license": "GPL-3.0-only",
+    "main": "src/index.ts",
+    "name": "liquid-haz",
+    "peerDependencies": {
+        "@react-navigation/bottom-tabs": ">=7.15.0 <8",
+        "@react-navigation/native": "^7.0.0",
+        "expo": ">=54.0.0",
+        "expo-blur": ">=15.0.0",
+        "expo-modules-core": ">=3.0.0",
+        "react": "^19.0.0",
+        "react-native": ">=0.81.0",
+        "react-native-gesture-handler": ">=2.28.0",
+        "react-native-reanimated": ">=4.0.0",
+        "react-native-safe-area-context": ">=5.0.0",
+        "react-native-screens": ">=4.24.0 <5",
+        "react-native-svg": ">=15.0.0"
+    },
+    "peerDependenciesMeta": {
+        "@react-navigation/bottom-tabs": {
+            "optional": true
+        },
+        "@react-navigation/native": {
+            "optional": true
+        },
+        "react-native-screens": {
+            "optional": true
+        }
+    },
+    "publishConfig": {
+        "access": "public"
+    },
+    "react-native": "src/index.ts",
+    "repository": {
+        "directory": "packages/liquid-haz",
+        "type": "git",
+        "url": "git+https://github.com/HaziqShake/liquid-haz.git"
+    },
+    "types": "src/index.ts",
+    "version": "0.1.0"
+}

@@ -51,7 +51,7 @@ export function LiquidTabs({
   if (tabs.length === 0) return null;
 
   const activeTintColor =
-    iosTintColor ?? (settings.mode === 'dark' ? '#FFFFFF' : '#111111');
+    iosTintColor ?? (settings?.mode === 'light' ? '#111111' : '#FFFFFF');
 
   return (
     <NavigationIndependentTree>

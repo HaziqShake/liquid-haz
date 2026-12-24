@@ -1,6 +1,6 @@
 /**
  * Liquid Glass floating pill navbar (Android API 33+ native AGSL shader via
- * `liquid-glass-refraction`, with `expo-blur` fallback below API 33).
+ * the bundled native module, with `expo-blur` fallback below API 33).
  *
  * Implements the exact measured iOS 26/27 `UITabBarController` lifted-lens
  * (`_UILiquidLensView`) architecture documented in our case study:
@@ -44,8 +44,8 @@ import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { BlurView } from 'expo-blur';
 import { Defs, RadialGradient, Rect, Stop, Svg } from 'react-native-svg';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { GlassView } from 'liquid-glass-refraction';
-import type { NavbarSettings } from '../settings/settings';
+import { GlassView } from './native/GlassView';
+import type { NavbarSettings } from './settings';
 
 const HAS_REFRACTION =
   Platform.OS === 'android' && (Platform.Version as number) >= 33;

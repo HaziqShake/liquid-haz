@@ -1,6 +1,6 @@
 import type { ComponentType, ReactNode } from 'react';
 import type { SharedValue } from 'react-native-reanimated';
-import type { NavbarSettings } from '../../settings/settings';
+import type { NavbarSettings } from '../settings';
 
 export interface LiquidTabDefinition {
   /** Stable route and tab identifier. */
@@ -29,11 +29,11 @@ export interface LiquidTabsProps {
   /** Called when the selected tab changes. */
   onSelect?: (index: number) => void;
   /** Android only: 1 shows labels, 0 collapses them while scrolling. */
-  labelFraction: SharedValue<number>;
+  labelFraction?: SharedValue<number>;
   /** Android only: 0 is resting, 1 is the lifted droplet state. */
-  lift: SharedValue<number>;
+  lift?: SharedValue<number>;
   /** Android glass settings. iOS uses the system tab bar appearance. */
-  settings: NavbarSettings;
+  settings?: Partial<NavbarSettings>;
   /** Android scene accent used by the custom glass rim. */
   accentColor?: string;
   /** Optional active tint for Apple's native tab bar. */
