@@ -528,7 +528,10 @@ export function LiquidNavbar({
       dragStartPos.value = dropletPos.value;
       dragStartSlot.value = barWidth.value / tabs.length;
       fingerPos.value = dropletPos.value;
-      dragActive.value = 1;
+      // Keep dragActive at 0 on touch-down so touching/tapping never triggers a
+      // spring-lag overstretch spike (enabled in onUpdate only once dragging).
+      cancelAnimation(dragActive);
+      dragActive.value = 0;
       deformX.value = withTiming(0, { duration: 60 });
       deformY.value = withTiming(0, { duration: 60 });
       movedDistance.value = 0;
@@ -590,10 +593,14 @@ export function LiquidNavbar({
       panOwned.value = true;
       const dx = event.x - downX.value;
       const dy = event.y - downY.value;
-      movedDistance.value = Math.max(
+      const nextMoved = Math.max(
         movedDistance.value,
         Math.max(Math.abs(dx), Math.abs(dy)),
       );
+      movedDistance.value = nextMoved;
+      if (nextMoved >= 4 && dragActive.value === 0) {
+        dragActive.value = withTiming(1, { duration: 55 });
+      }
       const rawNext = dragStartPos.value + dx / dragStartSlot.value;
       const maxPos = tabs.length - 1;
       const clamped = Math.max(0, Math.min(maxPos, rawNext));
@@ -627,11 +634,13 @@ export function LiquidNavbar({
           ? Math.max(0, Math.min(tabs.length - 1, Math.floor(downX.value / dragStartSlot.value)))
           : Math.round(Math.max(0, Math.min(tabs.length - 1, rawFinger)));
       fingerPos.value = target;
-      dragActive.value = withSpring(0, STRETCH_SETTLE_SPRING);
       // Skip duplicating tap glide deform if the lens was just actively dragged.
       if (movedDistance.value < 4) {
+        cancelAnimation(dragActive);
+        dragActive.value = 0;
         startGlide(target);
       } else {
+        dragActive.value = withTiming(0, { duration: 100 });
         dropletPos.value = withSpring(target, TRAVEL_SPRING, (finished) => {
           'worklet';
           if (finished && target !== activatedSv.value) {
@@ -645,8 +654,14 @@ export function LiquidNavbar({
       'worklet';
       draggingSv.value = false;
       releaseLift();
-      dragActive.value = withSpring(0, STRETCH_SETTLE_SPRING);
-      if (gestureEnded.value || !panOwned.value) return;
+      if (gestureEnded.value) return;
+      if (movedDistance.value < 4) {
+        cancelAnimation(dragActive);
+        dragActive.value = 0;
+      } else {
+        dragActive.value = withTiming(0, { duration: 100 });
+      }
+      if (!panOwned.value) return;
       fingerPos.value = activatedSv.value;
       startGlide(activatedSv.value);
     });
@@ -654,7 +669,8 @@ export function LiquidNavbar({
   const tap = Gesture.Tap().onEnd((event) => {
     'worklet';
     draggingSv.value = false;
-    dragActive.value = withTiming(0, { duration: 60 });
+    cancelAnimation(dragActive);
+    dragActive.value = 0;
     releaseLift();
     const slot = barWidth.value / tabs.length;
     const target = Math.max(0, Math.min(tabs.length - 1, Math.floor(event.x / slot)));
