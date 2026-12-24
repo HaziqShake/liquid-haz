@@ -84,8 +84,8 @@ const STRETCH_SETTLE_SPRING = { stiffness: 210, damping: 14, mass: 1 };
 // plus continuous spring-lag drag deformation proportional to real drag speed.
 const GLIDE_PEAK_X = 0.16;
 const GLIDE_PEAK_Y = 0.19;
-const HOLD_PEAK_X = 0.11;
-const HOLD_PEAK_Y = 0.13;
+const HOLD_PEAK_X = 0.045;
+const HOLD_PEAK_Y = 0.052;
 const LAG_HALF_SLOTS = 0.36; // lag (in tab slots) where drag deformation hits 50% of max
 const DRAG_LAG_STRETCH_X = 0.62; // fast whip hits ~1.42x wide
 const DRAG_LAG_SQUASH_Y = 0.42; // fast whip hits ~0.71x tall
@@ -488,13 +488,11 @@ export function LiquidNavbar({
     glowExpand.value = withSpring(1, GLOW_FALL_SPRING);
     if (lift.value > 0.15) {
       holdDeformX.value = withSequence(
-        withTiming(-0.055, { duration: 95, easing: Easing.out(Easing.cubic) }),
-        withTiming(0.022, { duration: 140, easing: Easing.inOut(Easing.sin) }),
+        withTiming(-0.028, { duration: 120, easing: Easing.inOut(Easing.sin) }),
         withSpring(0, STRETCH_SETTLE_SPRING),
       );
       holdDeformY.value = withSequence(
-        withTiming(0.065, { duration: 95, easing: Easing.out(Easing.cubic) }),
-        withTiming(-0.025, { duration: 140, easing: Easing.inOut(Easing.sin) }),
+        withTiming(0.032, { duration: 120, easing: Easing.inOut(Easing.sin) }),
         withSpring(0, STRETCH_SETTLE_SPRING),
       );
     } else {
@@ -551,18 +549,16 @@ export function LiquidNavbar({
       holdDeformX.value = withDelay(
         HOLD_DELAY_MS,
         withSequence(
-          withTiming(HOLD_PEAK_X, { duration: 110, easing: Easing.out(Easing.cubic) }),
-          withTiming(-HOLD_PEAK_X * 0.34, { duration: 185, easing: Easing.inOut(Easing.sin) }),
-          withTiming(HOLD_PEAK_X * 0.12, { duration: 145, easing: Easing.inOut(Easing.sin) }),
+          withTiming(HOLD_PEAK_X, { duration: 145, easing: Easing.inOut(Easing.sin) }),
+          withTiming(-HOLD_PEAK_X * 0.25, { duration: 180, easing: Easing.inOut(Easing.sin) }),
           withSpring(0, STRETCH_SETTLE_SPRING),
         ),
       );
       holdDeformY.value = withDelay(
         HOLD_DELAY_MS,
         withSequence(
-          withTiming(-HOLD_PEAK_Y, { duration: 110, easing: Easing.out(Easing.cubic) }),
-          withTiming(HOLD_PEAK_Y * 0.36, { duration: 185, easing: Easing.inOut(Easing.sin) }),
-          withTiming(-HOLD_PEAK_Y * 0.12, { duration: 145, easing: Easing.inOut(Easing.sin) }),
+          withTiming(-HOLD_PEAK_Y, { duration: 145, easing: Easing.inOut(Easing.sin) }),
+          withTiming(HOLD_PEAK_Y * 0.26, { duration: 180, easing: Easing.inOut(Easing.sin) }),
           withSpring(0, STRETCH_SETTLE_SPRING),
         ),
       );
@@ -578,15 +574,13 @@ export function LiquidNavbar({
         platterOpacity.value = withSpring(0, LIFT_RISE_SPRING);
         glowAlpha.value = withSpring(1, GLOW_RISE_SPRING);
         holdDeformX.value = withSequence(
-          withTiming(HOLD_PEAK_X, { duration: 110, easing: Easing.out(Easing.cubic) }),
-          withTiming(-HOLD_PEAK_X * 0.34, { duration: 185, easing: Easing.inOut(Easing.sin) }),
-          withTiming(HOLD_PEAK_X * 0.12, { duration: 145, easing: Easing.inOut(Easing.sin) }),
+          withTiming(HOLD_PEAK_X, { duration: 145, easing: Easing.inOut(Easing.sin) }),
+          withTiming(-HOLD_PEAK_X * 0.25, { duration: 180, easing: Easing.inOut(Easing.sin) }),
           withSpring(0, STRETCH_SETTLE_SPRING),
         );
         holdDeformY.value = withSequence(
-          withTiming(-HOLD_PEAK_Y, { duration: 110, easing: Easing.out(Easing.cubic) }),
-          withTiming(HOLD_PEAK_Y * 0.36, { duration: 185, easing: Easing.inOut(Easing.sin) }),
-          withTiming(-HOLD_PEAK_Y * 0.12, { duration: 145, easing: Easing.inOut(Easing.sin) }),
+          withTiming(-HOLD_PEAK_Y, { duration: 145, easing: Easing.inOut(Easing.sin) }),
+          withTiming(HOLD_PEAK_Y * 0.26, { duration: 180, easing: Easing.inOut(Easing.sin) }),
           withSpring(0, STRETCH_SETTLE_SPRING),
         );
       }
