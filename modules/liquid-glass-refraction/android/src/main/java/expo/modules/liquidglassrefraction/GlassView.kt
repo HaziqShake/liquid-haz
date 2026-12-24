@@ -71,7 +71,7 @@ class GlassView(context: Context, appContext: AppContext) : View(context),
   companion object {
     private const val TAG = "GlassView"
     const val OUTSET_DP = 24f
-    const val CAPTURE_SCALE = 1
+    const val CAPTURE_SCALE = 2
 
     const val DEFAULT_MODE = "bar"
     const val DEFAULT_GLOW_STRENGTH = 0.65f
@@ -250,23 +250,8 @@ class GlassView(context: Context, appContext: AppContext) : View(context),
       return true
     }
 
-    if (viewRectInRoot(curRect)) {
-      if (mode == "droplet") {
-        // Expand strip rect to match the enlarged/stretched lifted lens.
-        visualRectInRoot(scratchRect)
-        cap.updateRect(this, scratchRect)
-      } else {
-        cap.updateRect(this, curRect)
-        val outsetPx = (OUTSET_DP * cachedDensity).roundToInt()
-        val insetL = curRect.left + outsetPx
-        val insetT = curRect.top + outsetPx
-        val insetR = curRect.right - outsetPx
-        val insetB = curRect.bottom - outsetPx
-        if (insetR > insetL && insetB > insetT) {
-          scratchRect.set(insetL, insetT, insetR, insetB)
-          cap.updateBarSpec(scratchRect, tintColor, tintMix, blurRadiusDp)
-        }
-      }
+    if (viewRectInRoot(curRect) && mode == "bar") {
+      cap.updateRect(this, curRect)
     }
 
     val navbarRoot = findNavbarRoot(root)
@@ -296,19 +281,9 @@ class GlassView(context: Context, appContext: AppContext) : View(context),
       Log.w(TAG, "backdrop capture failed (${failure.javaClass.simpleName}); reusing last frame")
     }
 
-    if (mode == "droplet") {
-      val barFailure = cap.captureBarStripIfNeeded(root, root.drawingTime)
-      if (barFailure != null) {
-        Log.w(TAG, "bar strip build failed (${barFailure.javaClass.simpleName}); reusing last frame")
-      }
-    }
-
     var rectChanged = false
-    val activeBarBmp = if (mode == "droplet") shared?.barBitmap?.takeUnless { it.isRecycled } else null
-    val bmp = activeBarBmp ?: shared?.bitmap
-    val originY =
-      if (activeBarBmp != null) shared?.barBitmapOriginY()
-      else shared?.bitmapOriginY()
+    val bmp = shared?.bitmap
+    val originY = shared?.bitmapOriginY() ?: 0
     if (bmp != null && viewRectInBitmap(bmp, curRect, originY)) {
       rectChanged = !lastRectValid || curRect != lastRect
       if (rectChanged) {
@@ -317,15 +292,12 @@ class GlassView(context: Context, appContext: AppContext) : View(context),
       }
     }
 
-    val hash = backdropHash(bmp, originY ?: 0)
+    val hash = backdropHash(bmp, originY)
 
-    val bmpNow = shared?.bitmap
-    val barBmpNow = shared?.barBitmap
     GlassDebugState.bitmapSize =
-      if (bmpNow != null) "${bmpNow.width}x${bmpNow.height}" else "—"
-    GlassDebugState.barBitmapSize =
-      if (barBmpNow != null) "${barBmpNow.width}x${barBmpNow.height}" else "—"
-    GlassDebugState.barSynthetic = SharedBackdrop.lastBarCaptureSynthetic
+      if (bmp != null) "${bmp.width}x${bmp.height}" else "—"
+    GlassDebugState.barBitmapSize = "—"
+    GlassDebugState.barSynthetic = false
     GlassDebugState.navbarFound = navbarRoot != null
     GlassDebugState.navbarHidden = navbarHiddenThisCapture
     GlassDebugState.lastHash = "%08x".format(hash)
@@ -518,9 +490,8 @@ class GlassView(context: Context, appContext: AppContext) : View(context),
       }
     }
 
-    val activeBarBmp = if (mode == "droplet") shared?.barBitmap?.takeUnless { it.isRecycled } else null
-    val bmp = activeBarBmp ?: shared?.bitmap
-    val originY = (if (activeBarBmp != null) shared?.barBitmapOriginY() else shared?.bitmapOriginY()) ?: 0
+    val bmp = shared?.bitmap
+    val originY = shared?.bitmapOriginY() ?: 0
     val node = effectNode
     val activeShader = shaderForMode()
     if (bmp != null && !bmp.isRecycled && node != null && activeShader != null) {
@@ -608,8 +579,8 @@ class GlassView(context: Context, appContext: AppContext) : View(context),
 
     return try {
       val material = RenderEffect.createRuntimeShaderEffect(shader, "backdrop")
-      val blurDp = if (isDroplet) 0f else blurRadiusDp
-      val blurPx = (blurDp * density).coerceAtLeast(0f)
+      // Apply GPU-accelerated blur to both the navbar pill and the lifted lens.
+      val blurPx = (blurRadiusDp * density).coerceAtLeast(0f)
       if (blurPx <= 0f) return material
       val blur = RenderEffect.createBlurEffect(blurPx, blurPx, Shader.TileMode.CLAMP)
       RenderEffect.createChainEffect(material, blur)
@@ -657,19 +628,19 @@ half4 main(float2 position) {
     half tintLum = dot(tintColor, half3(0.2126, 0.7152, 0.0722));
     half lightMode = clamp((tintLum - 0.3) * 2.5, 0.0, 1.0);
 
-    // Droplet (lifted/held iOS 27 _UILiquidLensView): exact GlassLensBlend
-    // optics — single-sample circular-bevel outward displacement (h=11.2dp, max 30dp),
-    // outer lower soft shadow in the OUTSET band, soft adaptive legibility floor,
-    // rounded-end shade (0.05 across 8dp), 0.5dp dark inner ring (0.30),
-    // vertical-biased rim highlight (22/255 + 40/255*|ny|), and subtle interior lift.
+    // Droplet (lifted/held iOS 27 _UILiquidLensView): GPU-blurred background
+    // behind the navbar, single-sample circular-bevel outward displacement
+    // (h=11.2dp, max 30dp), outer lower soft shadow in the OUTSET band,
+    // Build 21-22 adaptive legibility floor, rounded-end shade (0.05 across 8dp),
+    // 0.5dp dark inner ring (0.30), vertical-biased rim highlight, and interior lift.
     if (isDroplet > 0.5) {
         float depthDp = max(-d, 0.0) / max(density, 0.5);
         float outDp = max(d, 0.0) / max(density, 0.5);
         if (d >= 0.0) {
-            // Soft outer shadow below the lifted lens (peaks 4dp outside rim).
-            if (n2.y > 0.0 && outDp < 12.0 && heldAmt > 0.01) {
+            // Soft outer shadow below the lifted lens (peaks 4dp outside rim; faded by container opacity).
+            if (n2.y > 0.0 && outDp < 12.0) {
                 float tSh = (outDp - 4.0) / 4.0;
-                float shA = 0.11 * n2.y * exp(-(tSh * tSh)) * heldAmt;
+                float shA = 0.11 * n2.y * exp(-(tSh * tSh));
                 return half4(0.0, 0.0, 0.0, shA);
             }
             return half4(0.0);
@@ -692,9 +663,9 @@ half4 main(float2 position) {
         half dropLum = dot(dropTr, half3(0.2126, 0.7152, 0.0722));
         half3 dropVib = clamp(mix(half3(dropLum), dropTr, 1.18), 0.0, 1.0);
 
-        // Soft adaptive contrast floor (barBitmap already carries the pill frost inside the bar).
-        half3 darkBase = mix(dropVib, tintColor, 0.12);
-        half3 lightBase = mix(dropVib, half3(1.0), 0.18);
+        // Adaptive contrast floor over raw background behind the navbar (Build 21-22).
+        half3 darkBase = mix(dropVib, tintColor, 0.28);
+        half3 lightBase = mix(dropVib, half3(1.0), 0.42);
         half3 dropSurf = mix(darkBase, lightBase, lightMode);
 
         // Rounded-end shade: END_SHADE = 0.05 across 8dp weighted by |n2.x|.

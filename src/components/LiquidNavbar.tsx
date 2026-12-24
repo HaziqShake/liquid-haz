@@ -23,7 +23,7 @@
  * - Velocity-proportional drag squash & stretch on top of the lifted lens.
  */
 
-import React, { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo } from 'react';
 import { Platform, StyleSheet, useWindowDimensions, View } from 'react-native';
 import Animated, {
   cancelAnimation,
@@ -60,10 +60,9 @@ const LABEL_GAP = 2;
 
 const HOLD_DELAY_MS = 150;
 
-// Enlarged lifted lens geometry, scaled proportionally between expanded (64dp -> 88dp)
-// and shrunk (50dp -> 64dp) bar heights so both states look balanced.
-const LIFT_ADD_FULL_DP = 32; // +16dp every edge of resting droplet => +12dp above & below 64dp bar
-const LIFT_ADD_SHRUNK_DP = 22; // +11dp every edge of resting droplet => +7dp above & below 50dp bar
+// Exact sleek Build 21-22 lifted lens geometry, scaled proportionally for shrunk bar.
+const LIFT_ADD_FULL_DP = 16; // +8dp every edge of resting droplet => +4dp above & below 64dp bar
+const LIFT_ADD_SHRUNK_DP = 12; // +6dp every edge of resting droplet => +2dp above & below 50dp bar
 const CONTENT_MAGNIFICATION = 0.16; // 1.16x active content inside lifted lens
 const BAR_PRESS_GROW_DP = 14.58; // whole-bar width growth while pressed
 const BAR_PRESS_BRIGHTEN = 11 / 255; // +11 levels luminance lift while lifted
@@ -409,17 +408,6 @@ export function LiquidNavbar({
       }
     },
     [dropletPos, draggingSv, hoveredIndex, activatedSv, tabs.length, handleSelect],
-  );
-
-  const [held, setHeld] = useState(false);
-  useAnimatedReaction(
-    () => lift.value > 0.02,
-    (v, prev) => {
-      if (prev !== null && v !== prev) {
-        runOnJS(setHeld)(v);
-      }
-    },
-    [lift],
   );
 
   const barWidth = useDerivedValue(() => {
@@ -843,7 +831,8 @@ export function LiquidNavbar({
   const liteBarBg = dark ? '#1C1C20' : '#F4F4F7';
   const liteBarBorder = dark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.10)';
   const liteLensBg = dark ? '#2E2E34' : '#FFFFFF';
-  const liteLensBorder = dark ? 'rgba(255,255,255,0.20)' : 'rgba(0,0,0,0.12)';
+  const liteLensBorder = dark ? 'rgba(255,255,255,0.22)' : 'rgba(0,0,0,0.14)';
+  const lensShadowColor = dark ? 'rgba(0,0,0,0.28)' : 'rgba(0,0,0,0.12)';
   const shadowOpacity = dark ? 0.28 : 0.14;
   const blurRadiusDp = settings.barBlur * 0.06;
 
@@ -939,51 +928,61 @@ export function LiquidNavbar({
               />
             </Animated.View>
 
-            {/* 4. Lifted lens: opaque elevated capsule (Lite), native AGSL GlassView, or fallback */}
+            {/* 4. Lifted lens: clean opaque capsule (Lite), or GPU-blurred background-refracting GlassView */}
             <Animated.View style={[styles.overlayLayer, { zIndex: 3 }]} pointerEvents="none">
-              <Animated.View
-                style={[styles.dropletLensHost, dropletFrameStyle, dropletLensOpacityStyle]}
-              >
-                {lite ? (
+              {lite ? (
+                <>
                   <Animated.View
                     style={[
-                      StyleSheet.absoluteFill,
-                      styles.liteLens,
-                      {
-                        backgroundColor: liteLensBg,
-                        borderColor: liteLensBorder,
-                      },
+                      styles.dropletLensShadow,
+                      { backgroundColor: lensShadowColor },
+                      dropletFrameStyle,
+                      dropletLensOpacityStyle,
                     ]}
                   />
-                ) : useRefraction ? (
+                  <Animated.View
+                    style={[
+                      styles.dropletLensHost,
+                      styles.liteLens,
+                      { backgroundColor: liteLensBg, borderColor: liteLensBorder },
+                      dropletFrameStyle,
+                      dropletLensOpacityStyle,
+                    ]}
+                  />
+                </>
+              ) : useRefraction ? (
+                <Animated.View
+                  style={[styles.dropletLensHostUnclipped, dropletFrameStyle, dropletLensOpacityStyle]}
+                >
                   <Animated.View style={[styles.dropletGlass, dropletGlassWrapStyle]}>
                     <GlassView
                       style={StyleSheet.absoluteFill}
                       mode="droplet"
                       magnification={1.0}
-                      held={held}
                       tintMix={tintMix}
                       tintColor={tintColor}
                       accentColor={accentRgb}
                       glowStrength={settings.refractionStrength}
-                      blurRadius={0}
+                      blurRadius={blurRadiusDp}
                     />
                   </Animated.View>
-                ) : (
-                  <Animated.View
-                    style={[
-                      StyleSheet.absoluteFill,
-                      styles.fallbackLens,
-                      {
-                        backgroundColor: dark
-                          ? 'rgba(255,255,255,0.16)'
-                          : 'rgba(255,255,255,0.52)',
-                        borderColor: dark ? 'rgba(0,0,0,0.28)' : 'rgba(0,0,0,0.18)',
-                      },
-                    ]}
-                  />
-                )}
-              </Animated.View>
+                </Animated.View>
+              ) : (
+                <Animated.View
+                  style={[
+                    styles.dropletLensHost,
+                    styles.fallbackLens,
+                    {
+                      backgroundColor: dark
+                        ? 'rgba(255,255,255,0.16)'
+                        : 'rgba(255,255,255,0.52)',
+                      borderColor: dark ? 'rgba(0,0,0,0.28)' : 'rgba(0,0,0,0.18)',
+                    },
+                    dropletFrameStyle,
+                    dropletLensOpacityStyle,
+                  ]}
+                />
+              )}
             </Animated.View>
 
             {/* 5. Active tab content clipped strictly to the lens capsule & magnified to 1.16x! */}
@@ -1117,7 +1116,18 @@ const styles = StyleSheet.create({
     position: 'absolute',
     left: 0,
     top: 0,
+    overflow: 'hidden',
+  },
+  dropletLensHostUnclipped: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
     overflow: 'visible',
+  },
+  dropletLensShadow: {
+    position: 'absolute',
+    left: 0,
+    top: 3,
   },
   dropletFrame: {
     position: 'absolute',
@@ -1141,12 +1151,6 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   liteLens: {
-    borderRadius: 9999,
     borderWidth: 1,
-    elevation: 6,
-    shadowColor: '#000000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.22,
-    shadowRadius: 10,
   },
 });
