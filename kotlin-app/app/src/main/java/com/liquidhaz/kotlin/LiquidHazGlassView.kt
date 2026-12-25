@@ -1,11 +1,9 @@
 package com.liquidhaz.kotlin
 
 import android.content.Context
-import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.Rect
 import android.graphics.RenderEffect
 import android.graphics.RenderNode
 import android.graphics.RuntimeShader
@@ -13,9 +11,6 @@ import android.graphics.Shader
 import android.os.Build
 import android.view.View
 import android.view.ViewTreeObserver
-import kotlin.math.ceil
-import kotlin.math.max
-import kotlin.math.min
 
 /**
  * Holds a reference to the sibling content container View (which does NOT
@@ -69,8 +64,8 @@ class LiveBackdropCapture(val sourceView: View) : ViewTreeObserver.OnPreDrawList
 
 /**
  * Hardware-accelerated capsule glass view for Android API 33+.
- * Maps its true screen position directly into the live half-resolution backdrop
- * strip captured by [LiveBackdropCapture].
+ * Records the sibling contentView directly into its RenderNode for live
+ * 120Hz GPU refraction with full React Native-matched Liquid Haz optics.
  */
 class LiquidHazGlassView(
     context: Context,
@@ -102,6 +97,22 @@ class LiquidHazGlassView(
                 invalidate()
             }
         }
+    var edgeLight: Float = 0.85f
+        set(value) {
+            if (field != value) {
+                field = value
+                effectDirty = true
+                invalidate()
+            }
+        }
+    var tintMix: Float = 0.10f
+        set(value) {
+            if (field != value) {
+                field = value
+                effectDirty = true
+                invalidate()
+            }
+        }
     var isDark: Boolean = true
         set(value) {
             if (field != value) {
@@ -119,8 +130,6 @@ class LiquidHazGlassView(
     private var lastW = -1
     private var lastH = -1
 
-    private val srcRect = Rect()
-    private val dstRect = Rect()
     private val loc = IntArray(2)
     private val fallbackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
 
@@ -179,6 +188,8 @@ class LiquidHazGlassView(
                     activeShader.setFloatUniform("resolution", w.toFloat(), h.toFloat())
                     activeShader.setFloatUniform("density", density)
                     activeShader.setFloatUniform("glowStrength", glowStrength)
+                    activeShader.setFloatUniform("edgeLight", edgeLight)
+                    activeShader.setFloatUniform("tintMix", tintMix)
                     activeShader.setFloatUniform("isDroplet", if (isDroplet) 1f else 0f)
                     activeShader.setFloatUniform("lightMode", if (isDark) 0f else 1f)
                     val material = RenderEffect.createRuntimeShaderEffect(activeShader, "backdrop")
@@ -210,6 +221,8 @@ uniform shader backdrop;
 uniform float2 resolution;
 uniform float density;
 uniform float glowStrength;
+uniform float edgeLight;
+uniform float tintMix;
 uniform float isDroplet;
 uniform float lightMode;
 
@@ -226,10 +239,16 @@ half4 main(float2 position) {
     float coverage = 1.0 - smoothstep(-0.5, 0.5, d);
     if (coverage <= 0.0) return half4(0.0);
 
+    // Analytic outward capsule normal.
     float2 capQ = float2(max(abs(local.x) - halfSize.x + radius, 0.0), local.y);
     float distC = length(capQ);
     float2 n2 = float2(capQ.x * sign(local.x), capQ.y) / max(distC, 0.001);
     float depthDp = max(-d, 0.0) / max(density, 0.5);
+
+    float2 tlDir = float2(-0.7508, -0.6605);
+    float2 brDir = float2(0.7508, 0.6605);
+    float rimTL = clamp(dot(n2, tlDir), 0.0, 1.0);
+    float rimBR = clamp(dot(n2, brDir), 0.0, 1.0);
 
     if (isDroplet > 0.5) {
         float bevelH = 11.2;
@@ -238,55 +257,111 @@ half4 main(float2 position) {
             float tb = (bevelH - depthDp) / bevelH;
             bevelShift = min((bevelH - depthDp) / sqrt(max(0.002, 1.0 - tb * tb)), 30.0);
         }
-        float2 uv = clamp(position + n2 * (bevelShift * density * 0.26 * (glowStrength > 0.0 ? 1.0 : 0.0)), float2(0.0), resolution - 1.0);
+        float bendGateD = glowStrength <= 0.0 ? 0.0 : 1.0;
+        float2 uv = clamp(position + n2 * (bevelShift * density * 0.26 * bendGateD), float2(0.0), resolution - 1.0);
         half3 tr = backdrop.eval(uv).rgb;
         half lum = dot(tr, half3(0.2126, 0.7152, 0.0722));
         half3 vib = clamp(mix(half3(lum), tr, 1.18), 0.0, 1.0);
         half3 base = mix(mix(vib, half3(0.094, 0.094, 0.11), 0.28), mix(vib, half3(1.0), 0.42), half(lightMode));
 
-        float rimLight = ((22.0 / 255.0) + (40.0 / 255.0) * abs(n2.y)) * exp(-max(depthDp - 0.5, 0.0) / 0.6);
-        half3 col = base + half3(mix(0.04, 0.015, lightMode)) + half3(rimLight);
+        // Rounded-end shade (0.05 across 8dp).
+        float endBand = 1.0 - smoothstep(5.6, 8.0, depthDp);
+        float endShade = 1.0 - 0.05 * abs(n2.x) * endBand;
+        half brightLift = mix(10.0 / 255.0, 4.0 / 255.0, half(lightMode));
+        half3 col = base * endShade + half3(brightLift);
+
+        // Vertical-biased inner rim highlight right inside the dark ring.
+        float pastRing = depthDp - 0.5;
+        if (pastRing >= 0.0) {
+            float rimLight = ((22.0 / 255.0) + (40.0 / 255.0) * abs(n2.y)) * exp(-pastRing / 0.6);
+            col += half3(rimLight);
+        }
+
+        // Crisp dark inner outline ring (OUTLINE = 0.30).
         float ring = 1.0 - abs(depthDp - 0.65) / 0.65;
         if (ring > 0.0) col *= 1.0 - 0.30 * min(ring, 1.0);
 
+        // Dark-mode Fresnel hairline edge light + dual-corner specular sheen.
         float darkMode = 1.0 - lightMode;
-        if (darkMode > 0.01) {
-            float2 tlDir = float2(-0.7508, -0.6605);
-            float2 brDir = float2(0.7508, 0.6605);
-            float diagSpec = 0.34 + 0.66 * max(pow(max(clamp(dot(n2, tlDir), 0.0, 1.0), 0.0001), 1.35), pow(max(clamp(dot(n2, brDir), 0.0, 1.0), 0.0001), 1.8) * 0.85);
+        if (darkMode > 0.01 && edgeLight > 0.01) {
+            float diagSpec = 0.34 + 0.66 * max(pow(max(rimTL, 0.0001), 1.35), pow(max(rimBR, 0.0001), 1.8) * 0.85);
+            float sheenD = exp(-0.10 * depthDp - 0.24 * depthDp * depthDp);
             float hDist = depthDp / 0.85;
-            col += half3(1.0) * exp(-(hDist * hDist)) * diagSpec * (0.28 + 0.26 * glowStrength) * half(darkMode);
+            float hairD = exp(-(hDist * hDist));
+            col += mix(half3(1.0), vib, 0.22) * sheenD * diagSpec * 0.28 * edgeLight * darkMode;
+            col += half3(1.0) * hairD * diagSpec * (0.28 + 0.26 * edgeLight) * darkMode;
         }
         return half4(clamp(col, 0.0, 1.0) * coverage, coverage);
     }
 
-    float rimBand = max(28.0, radius * 1.4);
-    float rim = 1.0 - clamp(-d / rimBand, 0.0, 1.0);
-    float bend = rim * rim;
-    float2 uv = clamp(position - n2 * (bend * 11.1 * density * (glowStrength > 0.0 ? 1.0 : 0.0)), float2(0.0), resolution - 1.0);
+    // Wide lens refraction band + soft mirror band near the rim.
+    float lensW = max(28.0, radius * 1.4);
+    float reflW = max(14.0, min(halfSize.x, halfSize.y) * 0.7);
+    float rim = 1.0 - clamp(-d / lensW, 0.0, 1.0);
+    float edgeBand = 1.0 - clamp(-d / reflW, 0.0, 1.0);
+
+    // Wide-epsilon medial-axis confidence fade prevents a center seam.
+    float e = clamp(lensW * 0.3, 1.0, 16.0);
+    float gx = sdCapsule(local + float2(e, 0.0), halfSize, radius)
+             - sdCapsule(local - float2(e, 0.0), halfSize, radius);
+    float gy = sdCapsule(local + float2(0.0, e), halfSize, radius)
+             - sdCapsule(local - float2(0.0, e), halfSize, radius);
+    float conf = length(float2(gx, gy)) / (2.0 * e);
+    float axisFade = smoothstep(0.15, 0.8, conf);
+
+    float bend = rim * rim * axisFade;
+    float edgeGuard = smoothstep(0.0, max(12.0, reflW * 0.18), -d);
+    float reflMask = edgeBand * edgeBand * axisFade;
+    float bendGate = glowStrength <= 0.0 ? 0.0 : 1.0;
+
+    float iLens = 11.14 * density;
+    float2 reflDisp = n2 * reflMask * (iLens * 3.0 * 0.35) * edgeGuard * bendGate;
+    float2 disp = n2 * bend * iLens * edgeGuard * bendGate;
+    float2 uv = clamp(position - disp - reflDisp, float2(0.0), resolution - 1.0);
+
     half3 refracted = backdrop.eval(uv).rgb;
     half3 baseSample = backdrop.eval(clamp(position, float2(0.0), resolution - 1.0)).rgb;
     half3 transmitted = mix(baseSample, refracted, bend);
     half lum = dot(transmitted, half3(0.2126, 0.7152, 0.0722));
-    half3 vib = clamp(mix(half3(lum), transmitted, mix(1.38, 1.22, lightMode)), 0.0, 1.0);
+    half3 vib = clamp(mix(half3(lum), transmitted, mix(1.38, 1.22, half(lightMode))), 0.0, 1.0);
 
-    float2 tlDir = float2(-0.7508, -0.6605);
-    float2 brDir = float2(0.7508, 0.6605);
-    float diagSpec = 0.28 + 0.72 * max(pow(max(clamp(dot(n2, tlDir), 0.0, 1.0), 0.0001), 1.35), pow(max(clamp(dot(n2, brDir), 0.0, 1.0), 0.0001), 1.8) * 0.85);
+    float diagSpec = 0.28 + 0.72 * max(
+        pow(max(rimTL, 0.0001), 1.35),
+        pow(max(rimBR, 0.0001), 1.8) * 0.85
+    );
 
     if (lightMode > 0.5) {
-        half3 lightSurface = clamp(mix(half3(lum), transmitted, 2.05) * 0.45 + half3(0.50), 0.0, 1.0);
-        float hDist = depthDp / 0.75;
-        float hair = exp(-(hDist * hDist)) * (0.35 + 0.65 * diagSpec) * 0.24;
+        half3 lumaSat = mix(half3(lum), transmitted, 2.05);
+        half3 appleLight = clamp(lumaSat * 0.45 + half3(0.50), 0.0, 1.0);
+        half3 surfaceL = mix(vib, appleLight, clamp(tintMix, 0.0, 1.0));
+        float vertW = clamp(abs(n2.y) * 1.15 - 0.15, 0.0, 1.0);
+        float specBand = exp(-depthDp * 0.75) * (0.35 + 0.65 * vertW);
+        float topGlowL = exp(-depthDp * 0.22) * max(-n2.y, 0.0) * 0.08 * glowStrength;
+        float sideW = 0.45 + 0.55 * abs(n2.x);
         float oDist = (depthDp - 0.55) / 0.55;
-        float outline = exp(-(oDist * oDist)) * 0.16;
-        return half4(clamp(lightSurface + half3(hair) - half3(outline), 0.0, 1.0) * coverage, coverage);
+        float outlineL = exp(-(oDist * oDist)) * 0.17 * sideW;
+        float hDistL = depthDp / 0.75;
+        float hairL = exp(-(hDistL * hDistL)) * (0.35 + 0.65 * diagSpec) * 0.24 * edgeLight;
+        half3 lightCol = surfaceL
+            + half3(specBand * 0.14 * (0.6 + 0.4 * glowStrength) + topGlowL + hairL)
+            - half3(outlineL);
+        return half4(clamp(lightCol, 0.0, 1.0) * coverage, coverage);
     }
 
-    half3 surface = mix(vib, half3(0.094, 0.094, 0.11), 0.14);
+    half3 surface = mix(vib, half3(0.094, 0.094, 0.11), tintMix);
+    float innerGlow = exp(-depthDp * 0.19) * (0.28 + 0.72 * max(-n2.y, rimBR * 0.65));
+    half3 color = surface + vib * innerGlow * (0.14 + 0.20 * glowStrength);
+
+    float topLip = max(-n2.y, 0.0) * exp(-depthDp * 0.13);
+    float botShade = max(n2.y, 0.0) * exp(-depthDp * 0.22);
+    color += half3(0.08) * topLip * glowStrength;
+    color -= half3(0.04) * botShade;
+
+    float sheenRim = exp(-0.08 * depthDp - 0.24 * depthDp * depthDp);
     float hDist = depthDp / 0.85;
-    float hair = exp(-(hDist * hDist)) * diagSpec * (0.22 + 0.26 * glowStrength);
-    half3 col = surface + half3(hair);
-    return half4(clamp(col, 0.0, 1.0) * coverage, coverage);
+    float hairRim = exp(-(hDist * hDist));
+    color += mix(half3(1.0), vib, 0.20) * sheenRim * diagSpec * 0.30 * edgeLight;
+    color += half3(1.0) * hairRim * diagSpec * (0.22 + 0.26 * edgeLight);
+    return half4(clamp(color, 0.0, 1.0) * coverage, coverage);
 }
 """

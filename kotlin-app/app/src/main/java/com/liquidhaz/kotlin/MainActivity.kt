@@ -11,6 +11,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -68,7 +69,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -640,6 +646,8 @@ private fun LiquidHazNavbar(
                     }
                 },
         ) {
+            val tintMix = if (settings.isDark) 0.10f else (0.65f + settings.legibilityVeil * 1.1f).coerceAtMost(1f)
+
             // 1. Bar surface (Lite opaque or live AGSL glass).
             if (settings.liteMode) {
                 Box(
@@ -663,6 +671,8 @@ private fun LiquidHazNavbar(
                     update = { view ->
                         view.blurRadiusDp = settings.barBlur * 0.06f
                         view.glowStrength = settings.refractionStrength
+                        view.edgeLight = settings.edgeLight
+                        view.tintMix = tintMix
                         view.isDark = settings.isDark
                         view.capture = capture
                     },
@@ -670,6 +680,49 @@ private fun LiquidHazNavbar(
                         .fillMaxSize()
                         .clip(CircleShape),
                 )
+
+                // Legibility veil (dark mode overlay; light mode wash is handled inside AGSL).
+                if (settings.isDark && settings.legibilityVeil > 0.001f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = settings.legibilityVeil)),
+                    )
+                }
+
+                // Whole-bar press brightening (+11/255 white during lift).
+                if (lift.value > 0.001f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = (11f / 255f) * lift.value)),
+                    )
+                }
+
+                // TouchGlow: soft 93.dp radial white glow riding the droplet center while lifted.
+                if (lift.value > 0.001f) {
+                    val glowRadiusPx = with(density) { 93.dp.toPx() }
+                    val restWPx = with(density) { restW.toPx() }
+                    val glowAlpha = 0.16f * lift.value
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(CircleShape),
+                    ) {
+                        val center = Offset(dropletOffsetPx + restWPx * 0.5f, size.height * 0.5f)
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(Color.White.copy(alpha = glowAlpha), Color.Transparent),
+                                center = center,
+                                radius = glowRadiusPx,
+                            ),
+                            radius = glowRadiusPx,
+                            center = center,
+                        )
+                    }
+                }
             }
 
             // 2. Resting selection platter (fades out on lift, returns slower on release).
@@ -721,10 +774,67 @@ private fun LiquidHazNavbar(
                         update = { view ->
                             view.blurRadiusDp = settings.barBlur * 0.06f
                             view.glowStrength = settings.refractionStrength
+                            view.edgeLight = settings.edgeLight
+                            view.tintMix = tintMix
                             view.isDark = settings.isDark
                             view.capture = capture
                         },
                         modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+
+            // EdgeLight: continuous hairline perimeter + dual opposite-corner radial specular rim.
+            if (!settings.liteMode && settings.edgeLight > 0.001f) {
+                val hairlineStrokePx = with(density) { 1.1.dp.toPx() }
+                val specStrokePx = with(density) { 1.6.dp.toPx() }
+                val el = settings.edgeLight.coerceIn(0f, 1.5f)
+                val hairlineColor = if (settings.isDark) {
+                    Color.White.copy(alpha = (0.24f * el).coerceAtMost(0.45f))
+                } else {
+                    Color.Black.copy(alpha = 0.11f)
+                }
+                val specAlpha = if (settings.isDark) (0.78f * el).coerceAtMost(1f) else (0.52f * el).coerceAtMost(0.85f)
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(CircleShape),
+                ) {
+                    val half = hairlineStrokePx * 0.5f
+                    val pillSize = Size(size.width - hairlineStrokePx, size.height - hairlineStrokePx)
+                    val corner = CornerRadius(pillSize.height * 0.5f, pillSize.height * 0.5f)
+                    drawRoundRect(
+                        color = hairlineColor,
+                        topLeft = Offset(half, half),
+                        size = pillSize,
+                        cornerRadius = corner,
+                        style = Stroke(width = hairlineStrokePx),
+                    )
+                    val specRadius = size.height * 1.4f
+                    val specHalf = specStrokePx * 0.5f
+                    val specSize = Size(size.width - specStrokePx, size.height - specStrokePx)
+                    val specCorner = CornerRadius(specSize.height * 0.5f, specSize.height * 0.5f)
+                    drawRoundRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(Color.White.copy(alpha = specAlpha), Color.Transparent),
+                            center = Offset(0f, 0f),
+                            radius = specRadius,
+                        ),
+                        topLeft = Offset(specHalf, specHalf),
+                        size = specSize,
+                        cornerRadius = specCorner,
+                        style = Stroke(width = specStrokePx),
+                    )
+                    drawRoundRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(Color.White.copy(alpha = specAlpha * 0.88f), Color.Transparent),
+                            center = Offset(size.width, size.height),
+                            radius = specRadius,
+                        ),
+                        topLeft = Offset(specHalf, specHalf),
+                        size = specSize,
+                        cornerRadius = specCorner,
+                        style = Stroke(width = specStrokePx),
                     )
                 }
             }
