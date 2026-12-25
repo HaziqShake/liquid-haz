@@ -837,6 +837,8 @@ private fun LiquidHazNavbar(
             }
 
             // 4a. Unselected tab icons and labels (1.0x, fade cleanly beneath the lens capsule to prevent ghosts).
+            val labelHeightDp = (14f * labelFraction).dp
+            val labelGapDp = (2f * labelFraction).dp
             Row(modifier = Modifier.fillMaxSize()) {
                 tabs.forEachIndexed { index, tab ->
                     val d = abs(dropletPos.value - index)
@@ -856,14 +858,25 @@ private fun LiquidHazNavbar(
                             tint = iconInactive,
                             modifier = Modifier.size(24.dp),
                         )
-                        if (labelFraction > 0.05f) {
-                            Text(
-                                text = tab.label,
-                                color = iconInactive,
-                                fontSize = 11.sp,
-                                modifier = Modifier.alpha(labelFraction),
-                                maxLines = 1,
-                            )
+                        if (labelFraction > 0.001f) {
+                            Box(
+                                modifier = Modifier
+                                    .padding(top = labelGapDp)
+                                    .height(labelHeightDp)
+                                    .graphicsLayer {
+                                        alpha = labelFraction
+                                        clip = true
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = tab.label,
+                                    color = iconInactive,
+                                    fontSize = 11.sp,
+                                    lineHeight = 14.sp,
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
                 }
@@ -922,14 +935,25 @@ private fun LiquidHazNavbar(
                                     tint = iconActive,
                                     modifier = Modifier.size(24.dp),
                                 )
-                                if (labelFraction > 0.05f) {
-                                    Text(
-                                        text = tab.label,
-                                        color = iconActive,
-                                        fontSize = 11.sp,
-                                        modifier = Modifier.alpha(labelFraction),
-                                        maxLines = 1,
-                                    )
+                                if (labelFraction > 0.001f) {
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(top = labelGapDp)
+                                            .height(labelHeightDp)
+                                            .graphicsLayer {
+                                                alpha = labelFraction
+                                                clip = true
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = tab.label,
+                                            color = iconActive,
+                                            fontSize = 11.sp,
+                                            lineHeight = 14.sp,
+                                            maxLines = 1,
+                                        )
+                                    }
                                 }
                             }
                         }
