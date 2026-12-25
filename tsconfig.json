@@ -12,12 +12,6 @@
     "resolveJsonModule": true,
     "isolatedModules": true
   },
-  "include": [
-    "App.tsx",
-    "src/**/*",
-    "packages/liquid-haz/src/**/*"
-  ],
-  "exclude": [
-    "node_modules"
-  ]
+  "include": ["App.tsx", "src/**/*"],
+  "exclude": ["node_modules"]
 }

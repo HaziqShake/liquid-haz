@@ -1,0 +1,95 @@
+name: Build Kotlin APK
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "kotlin-app/**"
+      - ".github/workflows/kotlin-apk.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Restore release keystore
+        run: |
+          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > kotlin-app/app/release.keystore
+          cat >> kotlin-app/gradle.properties <<EOF
+          MYAPP_RELEASE_STORE_FILE=release.keystore
+          MYAPP_RELEASE_STORE_PASSWORD=${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          MYAPP_RELEASE_KEY_ALIAS=${{ secrets.ANDROID_KEY_ALIAS }}
+          MYAPP_RELEASE_KEY_PASSWORD=${{ secrets.ANDROID_KEY_PASSWORD }}
+          EOF
+
+      - name: Build Kotlin release APK
+        working-directory: kotlin-app
+        run: gradle assembleRelease --no-daemon -x lint
+
+      - name: Verify update prerequisites in the Kotlin APK
+        run: |
+          APK=kotlin-app/app/build/outputs/apk/release/app-release.apk
+          test -f "$APK" || { echo "::error::APK not found: $APK"; exit 1; }
+          AAPT2=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -maxdepth 2 -name aapt2 2>/dev/null | head -1)
+          MANIFEST=$("$AAPT2" dump xmltree --file AndroidManifest.xml "$APK")
+          echo "$MANIFEST" | grep -q "android.permission.REQUEST_INSTALL_PACKAGES" || { echo "::error::REQUEST_INSTALL_PACKAGES missing"; exit 1; }
+          echo "$MANIFEST" | grep -q "com.liquidhaz.kotlin.fileprovider" || { echo "::error::fileprovider missing"; exit 1; }
+          cp "$APK" kotlin-app/liquid-haz-kotlin.apk
+          echo "Verified Kotlin APK prerequisites."
+
+      - name: Upload Kotlin APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: liquid-haz-kotlin-release-apk
+          path: kotlin-app/liquid-haz-kotlin.apk
+
+      - name: Read Kotlin versionCode
+        id: build_number
+        run: |
+          VC=$(grep -oE 'versionCode\s*=\s*[0-9]+' kotlin-app/app/build.gradle.kts | grep -oE '[0-9]+' | head -1)
+          echo "version_code=$VC" >> "$GITHUB_OUTPUT"
+
+      - name: Check if Kotlin release exists
+        id: release_exists
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "kotlin-build-${{ steps.build_number.outputs.version_code }}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Write SHA-256 for Kotlin APK
+        if: steps.release_exists.outputs.exists == 'false'
+        run: |
+          sha256sum kotlin-app/liquid-haz-kotlin.apk > kotlin-app/liquid-haz-kotlin.apk.sha256
+          cat kotlin-app/liquid-haz-kotlin.apk.sha256
+
+      - name: Publish Kotlin release (APK + SHA-256)
+        if: steps.release_exists.outputs.exists == 'false'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: kotlin-build-${{ steps.build_number.outputs.version_code }}
+          name: Kotlin Build ${{ steps.build_number.outputs.version_code }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            kotlin-app/liquid-haz-kotlin.apk
+            kotlin-app/liquid-haz-kotlin.apk.sha256
