@@ -518,6 +518,7 @@ export function LiquidNavbar({
   const gestureEnded = useSharedValue(false);
   const panOwned = useSharedValue(false);
   const liftTriggered = useSharedValue(false);
+  const tapHandled = useSharedValue(false);
 
   const pan = Gesture.Pan()
     .maxPointers(1)
@@ -538,6 +539,7 @@ export function LiquidNavbar({
       gestureEnded.value = false;
       panOwned.value = false;
       liftTriggered.value = false;
+      tapHandled.value = false;
       draggingSv.value = true;
 
       // Gate lens lift, whole-bar press growth, platter fade, glow bloom, and hold
@@ -653,21 +655,35 @@ export function LiquidNavbar({
     .onFinalize(() => {
       'worklet';
       draggingSv.value = false;
+      const wasLifted = lift.value > 0.05;
       releaseLift();
-      if (gestureEnded.value) return;
+      if (gestureEnded.value || tapHandled.value) return;
       if (movedDistance.value < 4) {
         cancelAnimation(dragActive);
         dragActive.value = 0;
       } else {
         dragActive.value = withTiming(0, { duration: 100 });
       }
-      if (!panOwned.value) return;
+      if (!panOwned.value) {
+        // Long-hold (> Tap maxDuration 500ms) released without dragging:
+        // neither pan.onEnd nor tap.onEnd fires, so switch to the held tab here.
+        if (wasLifted && movedDistance.value < 4) {
+          const slot = barWidth.value / tabs.length;
+          if (slot > 0) {
+            const target = Math.max(0, Math.min(tabs.length - 1, Math.floor(downX.value / slot)));
+            fingerPos.value = target;
+            startGlide(target);
+          }
+        }
+        return;
+      }
       fingerPos.value = activatedSv.value;
       startGlide(activatedSv.value);
     });
 
   const tap = Gesture.Tap().onEnd((event) => {
     'worklet';
+    tapHandled.value = true;
     draggingSv.value = false;
     cancelAnimation(dragActive);
     dragActive.value = 0;
