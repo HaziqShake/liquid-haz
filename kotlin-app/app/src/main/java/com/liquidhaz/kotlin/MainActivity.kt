@@ -636,10 +636,6 @@ private fun LiquidHazNavbar(
                                 scope.launch {
                                     dropletPos.animateTo(nextPos, spring(stiffness = 576f, dampingRatio = 0.78f))
                                 }
-                                val nearest = nextPos.roundToInt().coerceIn(0, tabs.size - 1)
-                                if (abs(nextPos - nearest) <= 0.28f && nearest != selectedIndex) {
-                                    onSelect(nearest)
-                                }
                                 change.consume()
                             }
                         }
@@ -839,36 +835,102 @@ private fun LiquidHazNavbar(
                 }
             }
 
-            // 4. Tab icons and labels with subtle 1.16x zoom on active tab while lifted.
+            // 4a. Unselected tab icons and labels (1.0x, fade cleanly beneath the lens capsule to prevent ghosts).
             Row(modifier = Modifier.fillMaxSize()) {
                 tabs.forEachIndexed { index, tab ->
-                    val isSelected = index == selectedIndex
-                    val iconScale = if (isSelected) 1f + 0.16f * lift.value else 1f
+                    val d = abs(dropletPos.value - index)
+                    val prox = if (d >= 1f) 0f else 1f - d
+                    val unselectedAlpha = (1f - prox * 1.9f).coerceAtLeast(0f)
                     Column(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxSize()
-                            .graphicsLayer {
-                                scaleX = iconScale
-                                scaleY = iconScale
-                            },
+                            .graphicsLayer { alpha = unselectedAlpha },
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
                         Icon(
                             imageVector = tab.icon,
                             contentDescription = tab.label,
-                            tint = if (isSelected) iconActive else iconInactive,
+                            tint = iconInactive,
                             modifier = Modifier.size(24.dp),
                         )
                         if (labelFraction > 0.05f) {
                             Text(
                                 text = tab.label,
-                                color = if (isSelected) iconActive else iconInactive,
+                                color = iconInactive,
                                 fontSize = 11.sp,
                                 modifier = Modifier.alpha(labelFraction),
                                 maxLines = 1,
                             )
+                        }
+                    }
+                }
+            }
+
+            // 4b. Active tab content clipped strictly to the lens capsule and magnified 1.16x while lifted.
+            // Counter-scaled by (1 / lensScaleX, 1 / lensScaleY) so icons stay crisp during squash & stretch.
+            val activeIconScale = 1f + 0.16f * lift.value
+            val invScaleX = 1f / lensScaleX.coerceAtLeast(0.01f)
+            val invScaleY = 1f / lensScaleY.coerceAtLeast(0.01f)
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(dropletOffsetPx.roundToInt(), insetPx.roundToInt()) }
+                    .width(restW)
+                    .height(restH)
+                    .graphicsLayer {
+                        scaleX = lensScaleX
+                        scaleY = lensScaleY
+                        shape = CircleShape
+                        clip = true
+                    },
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = invScaleX
+                            scaleY = invScaleY
+                        },
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .wrapContentSize(align = Alignment.TopStart, unbounded = true)
+                            .width(barWidthDp)
+                            .height(barHeightDp)
+                            .graphicsLayer {
+                                translationX = -dropletOffsetPx
+                                translationY = -insetPx
+                            },
+                    ) {
+                        tabs.forEach { tab ->
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        scaleX = activeIconScale
+                                        scaleY = activeIconScale
+                                    },
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                            ) {
+                                Icon(
+                                    imageVector = tab.icon,
+                                    contentDescription = tab.label,
+                                    tint = iconActive,
+                                    modifier = Modifier.size(24.dp),
+                                )
+                                if (labelFraction > 0.05f) {
+                                    Text(
+                                        text = tab.label,
+                                        color = iconActive,
+                                        fontSize = 11.sp,
+                                        modifier = Modifier.alpha(labelFraction),
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
