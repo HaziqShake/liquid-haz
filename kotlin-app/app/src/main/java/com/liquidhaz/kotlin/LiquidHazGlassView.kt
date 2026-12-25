@@ -32,7 +32,8 @@ class LiveBackdropCapture(private val sourceView: View) : ViewTreeObserver.OnPre
     var stripTopPx: Int = 0
         private set
 
-    private var canvas: Canvas? = null
+    private var scratchBmp: Bitmap? = null
+    private var scratchCanvas: Canvas? = null
     private var lastHash = 0
     private val listeners = mutableListOf<View>()
     private var attached = false
@@ -77,45 +78,63 @@ class LiveBackdropCapture(private val sourceView: View) : ViewTreeObserver.OnPre
         val bw = max(1, w / CAPTURE_SCALE)
         val bh = max(1, targetStripH / CAPTURE_SCALE)
 
-        var bmp = bitmap
-        if (bmp == null || bmp.isRecycled || bmp.width != bw || bmp.height != bh || stripHeightPx != targetStripH) {
-            bmp?.recycle()
-            bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
-            bitmap = bmp
-            canvas = Canvas(bmp)
+        var sBmp = scratchBmp
+        if (sBmp == null || sBmp.isRecycled || sBmp.width != bw || sBmp.height != bh || stripHeightPx != targetStripH) {
+            sBmp?.recycle()
+            sBmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+            scratchBmp = sBmp
+            scratchCanvas = Canvas(sBmp)
             stripHeightPx = targetStripH
             lastHash = 0
         }
 
-        val c = canvas ?: return
-        bmp.eraseColor(Color.TRANSPARENT)
+        val c = scratchCanvas ?: return
+        sBmp.eraseColor(Color.TRANSPARENT)
         c.save()
         val s = 1f / CAPTURE_SCALE
         c.scale(s, s)
         c.translate(0f, -top.toFloat())
         c.clipRect(0f, top.toFloat(), w.toFloat(), (top + targetStripH).toFloat())
-        try {
+        val drewOk = try {
             sourceView.draw(c)
-            stripTopPx = top
+            true
         } catch (_: Throwable) {
-            // Keep last valid frame on transient draw error.
+            false
         } finally {
             c.restore()
         }
+        if (!drewOk) return
 
-        // Compute cheap 6x4 hash so static frames do not spam invalidates.
+        // Validate that the captured frame is non-empty (at least one opaque/visible pixel)
+        // and compute a cheap 6x4 hash so static frames do not spam invalidates.
         var hash = 1
+        var visibleSamples = 0
         val cols = 6
         val rows = 4
         for (r in 0 until rows) {
             val y = (bh - 1) * r / (rows - 1)
             for (col in 0 until cols) {
                 val x = (bw - 1) * col / (cols - 1)
-                hash = hash * 31 + bmp.getPixel(x, y)
+                val px = sBmp.getPixel(x, y)
+                if ((px ushr 24) > 8) visibleSamples++
+                hash = hash * 31 + px
             }
         }
+        // Ignore blank/transparent frames (e.g. during bg switch or Compose RenderNode swap).
+        if (visibleSamples == 0) return
+
         if (hash != lastHash) {
             lastHash = hash
+            // Swap scratch into published bitmap so the RenderThread never sees a mid-write bitmap.
+            val prev = bitmap
+            bitmap = sBmp
+            stripTopPx = top
+            scratchBmp = prev
+            scratchCanvas = if (prev != null && !prev.isRecycled && prev.width == bw && prev.height == bh) {
+                Canvas(prev)
+            } else {
+                null
+            }
             for (i in listeners.indices) {
                 listeners[i].postInvalidateOnAnimation()
             }
@@ -130,7 +149,9 @@ class LiveBackdropCapture(private val sourceView: View) : ViewTreeObserver.OnPre
         listeners.clear()
         bitmap?.recycle()
         bitmap = null
-        canvas = null
+        scratchBmp?.recycle()
+        scratchBmp = null
+        scratchCanvas = null
     }
 
     companion object {
