@@ -603,7 +603,8 @@ export function LiquidNavbar({
       if (nextMoved >= 4 && dragActive.value === 0) {
         dragActive.value = withTiming(1, { duration: 55 });
       }
-      const rawNext = dragStartPos.value + dx / dragStartSlot.value;
+      const slot = dragStartSlot.value;
+      const rawNext = slot > 0 ? event.x / slot - 0.5 : dragStartPos.value;
       const maxPos = tabs.length - 1;
       const clamped = Math.max(0, Math.min(maxPos, rawNext));
 
@@ -629,11 +630,12 @@ export function LiquidNavbar({
       gestureEnded.value = true;
       draggingSv.value = false;
       releaseLift();
-      // Select the tab nearest the FINGER on release (matches TabGlassGesture.java).
-      const rawFinger = dragStartPos.value + (event.x - downX.value) / dragStartSlot.value;
+      // Select the tab nearest the FINGER on release (matches Kotlin & TabGlassGesture).
+      const slot = dragStartSlot.value;
+      const rawFinger = slot > 0 ? event.x / slot - 0.5 : dragStartPos.value;
       const target =
         movedDistance.value < 4
-          ? Math.max(0, Math.min(tabs.length - 1, Math.floor(downX.value / dragStartSlot.value)))
+          ? Math.max(0, Math.min(tabs.length - 1, Math.floor(downX.value / slot)))
           : Math.round(Math.max(0, Math.min(tabs.length - 1, rawFinger)));
       fingerPos.value = target;
       // Skip duplicating tap glide deform if the lens was just actively dragged.
