@@ -1,15 +1,12 @@
 package com.liquidhaz.kotlin
 
-import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.os.Bundle
+import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInVertically
@@ -39,6 +36,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -57,7 +55,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -65,6 +63,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -74,15 +73,16 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -103,68 +103,97 @@ private val DEMO_TABS = listOf(
 )
 
 class MainActivity : ComponentActivity() {
+    private var backdropCapture: LiveBackdropCapture? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        setContent {
-            LiquidHazApp()
+
+        val settingsState = mutableStateOf(LiquidHazSettings())
+        val bgIdState = mutableStateOf(BACKGROUND_OPTIONS.first().id)
+        val selectedTabState = mutableIntStateOf(0)
+        val showSettingsState = mutableStateOf(false)
+        val isShrunkState = mutableStateOf(false)
+
+        val root = FrameLayout(this)
+
+        // Separate content ComposeView so LiveBackdropCapture NEVER captures the navbar itself.
+        val contentView = ComposeView(this).apply {
+            setContent {
+                ContentLayer(
+                    settings = settingsState.value,
+                    bgId = bgIdState.value,
+                    selectedTab = selectedTabState.intValue,
+                    isShrunkState = isShrunkState,
+                    onToggleSettings = { showSettingsState.value = !showSettingsState.value },
+                )
+            }
         }
+
+        val capture = LiveBackdropCapture(contentView)
+        backdropCapture = capture
+
+        // Overlay ComposeView holds the floating Liquid Haz navbar, settings sheet, and update banner.
+        val overlayView = ComposeView(this).apply {
+            setContent {
+                OverlayLayer(
+                    settingsState = settingsState,
+                    bgIdState = bgIdState,
+                    selectedTabState = selectedTabState,
+                    showSettingsState = showSettingsState,
+                    isShrunk = isShrunkState.value,
+                    capture = capture,
+                )
+            }
+        }
+
+        root.addView(
+            contentView,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
+        )
+        root.addView(
+            overlayView,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
+        )
+        setContentView(root)
+    }
+
+    override fun onDestroy() {
+        backdropCapture?.dispose()
+        backdropCapture = null
+        super.onDestroy()
     }
 }
 
 @Composable
-private fun LiquidHazApp() {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val rootView = LocalView.current
-
-    var settings by remember { mutableStateOf(LiquidHazSettings()) }
-    var bgId by remember { mutableStateOf(BACKGROUND_OPTIONS.first().id) }
-    var selectedTab by remember { mutableIntStateOf(0) }
-    var showSettings by remember { mutableStateOf(false) }
-
-    var updateInfo by remember { mutableStateOf<KotlinUpdateInfo?>(null) }
-    var updateChecking by remember { mutableStateOf(false) }
-    var updateDownloading by remember { mutableStateOf(false) }
-    var updateProgress by remember { mutableFloatStateOf(0f) }
-    var updateStatus by remember { mutableStateOf<String?>(null) }
-
-    val bg = remember(bgId) { BACKGROUND_OPTIONS.firstOrNull { it.id == bgId } ?: BACKGROUND_OPTIONS.first() }
-    val listState = rememberLazyListState()
-    val isShrunk by remember {
-        derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 60 }
+private fun ContentLayer(
+    settings: LiquidHazSettings,
+    bgId: String,
+    selectedTab: Int,
+    isShrunkState: MutableState<Boolean>,
+    onToggleSettings: () -> Unit,
+) {
+    val bg = remember(bgId) {
+        BACKGROUND_OPTIONS.firstOrNull { it.id == bgId } ?: BACKGROUND_OPTIONS.first()
     }
-    val labelFraction by animateFloatAsState(
-        targetValue = if (isShrunk) 0f else 1f,
-        animationSpec = tween(220),
-        label = "labelFraction",
-    )
+    val listState: LazyListState = rememberLazyListState()
 
-    // Silent launch update check against kotlin-build-<N> releases.
-    LaunchedEffect(Unit) {
-        updateInfo = AppUpdater.checkForUpdate(BuildConfig.VERSION_CODE)
-    }
-
-    // Shared backdrop snapshot for API 33+ refraction.
-    var backdropBmp by remember { mutableStateOf<Bitmap?>(null) }
-    var backdropOriginY by remember { mutableIntStateOf(0) }
-
-    LaunchedEffect(bgId, settings.isDark, settings.liteMode) {
-        if (settings.liteMode) return@LaunchedEffect
-        delay(80)
-        val w = rootView.width
-        val h = rootView.height
-        if (w > 0 && h > 0) {
-            val scale = LiquidHazGlassView.CAPTURE_SCALE
-            val stripH = (180 * context.resources.displayMetrics.density).toInt().coerceAtMost(h)
-            val top = (h - stripH).coerceAtLeast(0)
-            val bmp = Bitmap.createBitmap(w / scale, stripH / scale, Bitmap.Config.ARGB_8888)
-            val c = Canvas(bmp)
-            c.scale(1f / scale, 1f / scale)
-            c.translate(0f, -top.toFloat())
-            rootView.draw(c)
-            backdropBmp = bmp
-            backdropOriginY = top
+    // Delta-based scroll-to-shrink matching the React Native version:
+    // near top -> expanded, scroll down -> shrink, scroll up anywhere -> expand.
+    LaunchedEffect(listState) {
+        var lastTotal = 0
+        snapshotFlow {
+            listState.firstVisibleItemIndex * 10000 + listState.firstVisibleItemScrollOffset
+        }.collect { total ->
+            val delta = total - lastTotal
+            lastTotal = total
+            if (total < 60) {
+                isShrunkState.value = false
+            } else if (delta > 6) {
+                isShrunkState.value = true
+            } else if (delta < -6) {
+                isShrunkState.value = false
+            }
         }
     }
 
@@ -217,7 +246,7 @@ private fun LiquidHazApp() {
                             .size(40.dp)
                             .clip(CircleShape)
                             .background(cardBg)
-                            .clickable { showSettings = !showSettings },
+                            .clickable { onToggleSettings() },
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -229,7 +258,7 @@ private fun LiquidHazApp() {
                 }
             }
 
-            items((1..14).toList()) { idx ->
+            items((1..16).toList()) { idx ->
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -245,14 +274,51 @@ private fun LiquidHazApp() {
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "Scroll down to shrink Liquid Haz. Hold and drag the lens for squash and stretch.",
+                        text = "Scroll down to shrink Liquid Haz and scroll up to expand it. Cards refract live behind the glass.",
                         color = textSecondary,
                         fontSize = 13.sp,
                     )
                 }
             }
         }
+    }
+}
 
+@Composable
+private fun OverlayLayer(
+    settingsState: MutableState<LiquidHazSettings>,
+    bgIdState: MutableState<String>,
+    selectedTabState: androidx.compose.runtime.MutableIntState,
+    showSettingsState: MutableState<Boolean>,
+    isShrunk: Boolean,
+    capture: LiveBackdropCapture,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val settings = settingsState.value
+
+    var updateInfo by remember { mutableStateOf<KotlinUpdateInfo?>(null) }
+    var updateChecking by remember { mutableStateOf(false) }
+    var updateDownloading by remember { mutableStateOf(false) }
+    var updateProgress by remember { mutableFloatStateOf(0f) }
+    var updateStatus by remember { mutableStateOf<String?>(null) }
+
+    val labelFraction = remember { Animatable(1f) }
+    LaunchedEffect(isShrunk) {
+        labelFraction.animateTo(
+            targetValue = if (isShrunk) 0f else 1f,
+            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        )
+    }
+
+    LaunchedEffect(Unit) {
+        updateInfo = AppUpdater.checkForUpdate(BuildConfig.VERSION_CODE)
+    }
+
+    val statusPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+    Box(modifier = Modifier.fillMaxSize()) {
         // Top update banner when a newer kotlin-build-<N> release exists.
         AnimatedVisibility(
             visible = updateInfo != null,
@@ -331,7 +397,7 @@ private fun LiquidHazApp() {
 
         // Settings overlay sheet.
         AnimatedVisibility(
-            visible = showSettings,
+            visible = showSettingsState.value,
             enter = slideInVertically { it },
             exit = slideOutVertically { it },
             modifier = Modifier
@@ -340,9 +406,9 @@ private fun LiquidHazApp() {
         ) {
             SettingsOverlay(
                 settings = settings,
-                onSettingsChange = { settings = it },
-                bgId = bgId,
-                onBgChange = { bgId = it },
+                onSettingsChange = { settingsState.value = it },
+                bgId = bgIdState.value,
+                onBgChange = { bgIdState.value = it },
                 updateChecking = updateChecking,
                 onCheckUpdates = {
                     updateChecking = true
@@ -355,18 +421,18 @@ private fun LiquidHazApp() {
                     }
                 },
                 updateStatus = updateStatus,
-                onClose = { showSettings = false },
+                onClose = { showSettingsState.value = false },
             )
         }
 
         // Floating Liquid Haz Navbar.
         LiquidHazNavbar(
             tabs = DEMO_TABS,
-            selectedIndex = selectedTab,
-            onSelect = { selectedTab = it },
-            labelFraction = labelFraction,
+            selectedIndex = selectedTabState.intValue,
+            onSelect = { selectedTabState.intValue = it },
+            labelFraction = labelFraction.value,
             settings = settings,
-            backdropProvider = { backdropBmp to backdropOriginY },
+            capture = capture,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(bottom = navPad + 16.dp),
@@ -381,37 +447,91 @@ private fun LiquidHazNavbar(
     onSelect: (Int) -> Unit,
     labelFraction: Float,
     settings: LiquidHazSettings,
-    backdropProvider: () -> Pair<Bitmap?, Int>,
+    capture: LiveBackdropCapture,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
 
-    var dragging by remember { mutableStateOf(false) }
-    var liftedTarget by remember { mutableFloatStateOf(0f) }
+    val dropletPos = remember { Animatable(selectedIndex.toFloat()) }
+    val lift = remember { Animatable(0f) }
+    val platterOpacity = remember { Animatable(1f) }
+    val barPress = remember { Animatable(0f) }
+    val deformX = remember { Animatable(0f) }
+    val deformY = remember { Animatable(0f) }
+    val holdDeformX = remember { Animatable(0f) }
+    val holdDeformY = remember { Animatable(0f) }
+    val dragActive = remember { Animatable(0f) }
+
     var fingerPos by remember { mutableFloatStateOf(selectedIndex.toFloat()) }
     var moveDir by remember { mutableFloatStateOf(1f) }
-    var dragActiveTarget by remember { mutableFloatStateOf(0f) }
+    var holdJob by remember { mutableStateOf<Job?>(null) }
 
-    val dropletPos by animateFloatAsState(
-        targetValue = if (dragging) fingerPos else selectedIndex.toFloat(),
-        animationSpec = if (dragging) {
-            spring(stiffness = 576f, dampingRatio = 0.78f)
-        } else {
-            spring(stiffness = 247f, dampingRatio = 0.85f)
-        },
-        label = "dropletPos",
-    )
-    val lift by animateFloatAsState(
-        targetValue = liftedTarget,
-        animationSpec = spring(stiffness = 632f, dampingRatio = 1f),
-        label = "lift",
-    )
-    val dragActive by animateFloatAsState(
-        targetValue = dragActiveTarget,
-        animationSpec = tween(75),
-        label = "dragActive",
-    )
+    fun triggerLiftImmediate() {
+        scope.launch { lift.animateTo(1f, spring(stiffness = 632f, dampingRatio = 1f)) }
+        scope.launch { platterOpacity.animateTo(0f, spring(stiffness = 632f, dampingRatio = 1f)) }
+        scope.launch { barPress.animateTo(1f, spring(stiffness = 311f, dampingRatio = 0.593f)) }
+        scope.launch {
+            holdDeformX.animateTo(0.045f, tween(145, easing = FastOutSlowInEasing))
+            holdDeformX.animateTo(-0.011f, tween(180, easing = FastOutSlowInEasing))
+            holdDeformX.animateTo(0f, spring(stiffness = 210f, dampingRatio = 0.48f))
+        }
+        scope.launch {
+            holdDeformY.animateTo(-0.052f, tween(145, easing = FastOutSlowInEasing))
+            holdDeformY.animateTo(0.013f, tween(180, easing = FastOutSlowInEasing))
+            holdDeformY.animateTo(0f, spring(stiffness = 210f, dampingRatio = 0.48f))
+        }
+    }
+
+    fun releaseLift() {
+        holdJob?.cancel()
+        holdJob = null
+        if (lift.value < 0.01f && barPress.value < 0.01f) {
+            scope.launch {
+                lift.snapTo(0f)
+                barPress.snapTo(0f)
+                platterOpacity.snapTo(1f)
+                holdDeformX.snapTo(0f)
+                holdDeformY.snapTo(0f)
+            }
+            return
+        }
+        scope.launch { lift.animateTo(0f, spring(stiffness = 632f, dampingRatio = 1f)) }
+        scope.launch { barPress.animateTo(0f, spring(stiffness = 311f, dampingRatio = 0.593f)) }
+        scope.launch { platterOpacity.animateTo(1f, spring(stiffness = 247f, dampingRatio = 1f)) }
+        scope.launch {
+            holdDeformX.animateTo(-0.028f, tween(120, easing = FastOutSlowInEasing))
+            holdDeformX.animateTo(0f, spring(stiffness = 210f, dampingRatio = 0.48f))
+        }
+        scope.launch {
+            holdDeformY.animateTo(0.032f, tween(120, easing = FastOutSlowInEasing))
+            holdDeformY.animateTo(0f, spring(stiffness = 210f, dampingRatio = 0.48f))
+        }
+    }
+
+    fun startGlide(target: Int) {
+        val dist = target - dropletPos.value
+        val absDist = abs(dist)
+        if (absDist > 0.05f) {
+            moveDir = if (dist >= 0f) 1f else -1f
+            val amp = (0.56f + absDist * 0.22f).coerceAtMost(1f)
+            val px = amp * 0.16f
+            val py = amp * 0.19f
+            scope.launch {
+                deformX.animateTo(px, tween(115, easing = FastOutSlowInEasing))
+                deformX.animateTo(-px * 0.28f, tween(220, easing = FastOutSlowInEasing))
+                deformX.animateTo(0f, spring(stiffness = 210f, dampingRatio = 0.48f))
+            }
+            scope.launch {
+                deformY.animateTo(-py, tween(115, easing = FastOutSlowInEasing))
+                deformY.animateTo(py * 0.32f, tween(220, easing = FastOutSlowInEasing))
+                deformY.animateTo(0f, spring(stiffness = 210f, dampingRatio = 0.48f))
+            }
+        }
+        scope.launch {
+            dropletPos.animateTo(target.toFloat(), spring(stiffness = 247f, dampingRatio = 0.85f))
+        }
+    }
 
     val barHeightDp = (settings.shrunkHeightDp + (settings.barHeightDp - settings.shrunkHeightDp) * labelFraction).dp
     val iconActive = if (settings.isDark) Color.White else Color(0xFF111111)
@@ -429,14 +549,23 @@ private fun LiquidHazNavbar(
         val inset = 4.dp
         val restH = barHeightDp - inset * 2
         val restW = (slotW - inset * 2).coerceAtLeast(restH)
-        val liftAddDp = (18f + (16f - 18f) * labelFraction) * lift
-        val signedLag = (fingerPos - dropletPos) * moveDir * dragActive
-        val norm = abs(signedLag) / (abs(signedLag) + 0.36f)
-        val sign = if (signedLag >= 0f) 1f else -1f
-        val dragSX = sign * norm * 0.55f
-        val dragSY = -sign * norm * 0.38f
 
-        val barScale = 1f + (14.58f * lift / barWidthDp.value.coerceAtLeast(1f))
+        // Signed spring-lag deformation: zero on touch/tap, proportional to drag speed while dragging.
+        val signedLag = (fingerPos - dropletPos.value) * moveDir * dragActive.value
+        val norm = abs(signedLag) / (abs(signedLag) + 0.36f)
+        val dirSign = if (signedLag >= 0f) 1f else -1f
+        val dragSX = dirSign * norm * 0.55f
+        val dragSY = -dirSign * norm * 0.38f
+
+        val liftAddDp = (18f + (16f - 18f) * labelFraction) * lift.value
+        val addSx = (restW.value + liftAddDp) / restW.value.coerceAtLeast(1f)
+        val addSy = (restH.value + liftAddDp) / restH.value.coerceAtLeast(1f)
+        val lensScaleX = (addSx * (1f + deformX.value + holdDeformX.value + dragSX)).coerceAtLeast(0.62f)
+        val lensScaleY = (addSy * (1f + deformY.value + holdDeformY.value + dragSY)).coerceAtLeast(0.55f)
+        val barScale = 1f + (14.58f * barPress.value / barWidthDp.value.coerceAtLeast(1f))
+
+        val dropletOffsetPx = with(density) { (slotW * dropletPos.value + inset).toPx() }
+        val insetPx = with(density) { inset.toPx() }
 
         Box(
             modifier = Modifier
@@ -451,38 +580,56 @@ private fun LiquidHazNavbar(
                         val down = awaitFirstDown(requireUnconsumed = false)
                         val startX = down.position.x
                         var maxMoved = 0f
-                        val holdJob = scope.launch {
+                        var liftedByDrag = false
+
+                        // Keep dragActive strictly 0 on touch-down so taps never overstretch.
+                        scope.launch { dragActive.snapTo(0f) }
+
+                        holdJob?.cancel()
+                        holdJob = scope.launch {
                             delay(settings.holdDelayMs)
-                            liftedTarget = 1f
+                            triggerLiftImmediate()
                         }
+
                         while (true) {
                             val event = awaitPointerEvent()
                             val change = event.changes.firstOrNull() ?: break
                             if (!change.pressed) {
-                                holdJob.cancel()
-                                val target = if (maxMoved < 12f) {
-                                    floor(startX / slotPx).toInt().coerceIn(0, tabs.size - 1)
+                                holdJob?.cancel()
+                                releaseLift()
+                                if (maxMoved < 12f) {
+                                    val target = floor(startX / slotPx).toInt().coerceIn(0, tabs.size - 1)
+                                    fingerPos = target.toFloat()
+                                    scope.launch { dragActive.snapTo(0f) }
+                                    onSelect(target)
+                                    startGlide(target)
                                 } else {
-                                    (change.position.x / slotPx).toInt().coerceIn(0, tabs.size - 1)
+                                    val target = (change.position.x / slotPx).toInt().coerceIn(0, tabs.size - 1)
+                                    fingerPos = target.toFloat()
+                                    scope.launch { dragActive.animateTo(0f, tween(100)) }
+                                    onSelect(target)
+                                    scope.launch {
+                                        dropletPos.animateTo(target.toFloat(), spring(stiffness = 247f, dampingRatio = 0.85f))
+                                    }
                                 }
-                                onSelect(target)
-                                fingerPos = target.toFloat()
-                                dragging = false
-                                liftedTarget = 0f
-                                dragActiveTarget = 0f
                                 break
                             }
                             val dx = change.position.x - startX
                             maxMoved = maxOf(maxMoved, abs(dx))
                             if (maxMoved >= 12f) {
-                                holdJob.cancel()
-                                liftedTarget = 1f
-                                dragging = true
-                                dragActiveTarget = 1f
+                                if (!liftedByDrag) {
+                                    liftedByDrag = true
+                                    holdJob?.cancel()
+                                    triggerLiftImmediate()
+                                    scope.launch { dragActive.animateTo(1f, tween(55)) }
+                                }
                                 val nextPos = (change.position.x / slotPx - 0.5f).coerceIn(0f, (tabs.size - 1).toFloat())
                                 val step = nextPos - fingerPos
                                 if (abs(step) > 0.01f) moveDir = if (step > 0f) 1f else -1f
                                 fingerPos = nextPos
+                                scope.launch {
+                                    dropletPos.animateTo(nextPos, spring(stiffness = 576f, dampingRatio = 0.78f))
+                                }
                                 val nearest = nextPos.roundToInt().coerceIn(0, tabs.size - 1)
                                 if (abs(nextPos - nearest) <= 0.28f && nearest != selectedIndex) {
                                     onSelect(nearest)
@@ -493,7 +640,7 @@ private fun LiquidHazNavbar(
                     }
                 },
         ) {
-            // 1. Bar surface (Lite opaque or native AGSL glass).
+            // 1. Bar surface (Lite opaque or live AGSL glass).
             if (settings.liteMode) {
                 Box(
                     modifier = Modifier
@@ -510,15 +657,14 @@ private fun LiquidHazNavbar(
                 AndroidView(
                     factory = { ctx ->
                         LiquidHazGlassView(ctx, isDroplet = false).apply {
-                            this.backdropProvider = backdropProvider
+                            this.capture = capture
                         }
                     },
                     update = { view ->
                         view.blurRadiusDp = settings.barBlur * 0.06f
                         view.glowStrength = settings.refractionStrength
                         view.isDark = settings.isDark
-                        view.backdropProvider = backdropProvider
-                        view.invalidate()
+                        view.capture = capture
                     },
                     modifier = Modifier
                         .fillMaxSize()
@@ -526,64 +672,60 @@ private fun LiquidHazNavbar(
                 )
             }
 
-            // 2. Resting selection platter.
-            val lensOffsetX by animateDpAsState(
-                targetValue = slotW * dropletPos + inset,
-                animationSpec = spring(stiffness = 900f, dampingRatio = 1f),
-                label = "lensOffsetX",
-            )
+            // 2. Resting selection platter (fades out on lift, returns slower on release).
             Box(
                 modifier = Modifier
-                    .offset { IntOffset(lensOffsetX.roundToPx(), inset.roundToPx()) }
+                    .offset { IntOffset(dropletOffsetPx.roundToInt(), insetPx.roundToInt()) }
                     .width(restW)
                     .height(restH)
-                    .alpha(1f - lift)
+                    .graphicsLayer {
+                        alpha = platterOpacity.value
+                        scaleX = (1f + deformX.value + dragSX).coerceAtLeast(0.62f)
+                        scaleY = (1f + deformY.value + dragSY).coerceAtLeast(0.55f)
+                    }
                     .clip(CircleShape)
                     .background(if (settings.isDark) Color(0x26FFFFFF) else Color(0x20000000)),
             )
 
-            // 3. Lifted lens (Lite opaque or native AGSL lens with dark-mode edge light).
-            if (lift > 0.01f) {
-                val lensW = (restW + liftAddDp.dp) * (1f + dragSX)
-                val lensH = (restH + liftAddDp.dp) * (1f + dragSY)
-                val extraX = (lensW - restW) / 2f
-                val extraY = (lensH - restH) / 2f
-                Box(
-                    modifier = Modifier
-                        .offset(x = lensOffsetX - extraX, y = inset - extraY)
-                        .width(lensW.coerceAtLeast(24.dp))
-                        .height(lensH.coerceAtLeast(24.dp))
-                        .alpha(lift),
-                ) {
-                    if (settings.liteMode) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .clip(CircleShape)
-                                .background(if (settings.isDark) Color(0xFF2E2E34) else Color.White)
-                                .border(
-                                    1.dp,
-                                    if (settings.isDark) Color(0x38FFFFFF) else Color(0x24000000),
-                                    CircleShape,
-                                ),
-                        )
-                    } else {
-                        AndroidView(
-                            factory = { ctx ->
-                                LiquidHazGlassView(ctx, isDroplet = true).apply {
-                                    this.backdropProvider = backdropProvider
-                                }
-                            },
-                            update = { view ->
-                                view.blurRadiusDp = settings.barBlur * 0.06f
-                                view.glowStrength = settings.refractionStrength
-                                view.isDark = settings.isDark
-                                view.backdropProvider = backdropProvider
-                                view.invalidate()
-                            },
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    }
+            // 3. Lifted lens — always mounted so there is zero AndroidView recreation lag on hold.
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(dropletOffsetPx.roundToInt(), insetPx.roundToInt()) }
+                    .width(restW)
+                    .height(restH)
+                    .graphicsLayer {
+                        alpha = lift.value
+                        scaleX = lensScaleX
+                        scaleY = lensScaleY
+                    },
+            ) {
+                if (settings.liteMode) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(CircleShape)
+                            .background(if (settings.isDark) Color(0xFF2E2E34) else Color.White)
+                            .border(
+                                1.dp,
+                                if (settings.isDark) Color(0x38FFFFFF) else Color(0x24000000),
+                                CircleShape,
+                            ),
+                    )
+                } else {
+                    AndroidView(
+                        factory = { ctx ->
+                            LiquidHazGlassView(ctx, isDroplet = true).apply {
+                                this.capture = capture
+                            }
+                        },
+                        update = { view ->
+                            view.blurRadiusDp = settings.barBlur * 0.06f
+                            view.glowStrength = settings.refractionStrength
+                            view.isDark = settings.isDark
+                            view.capture = capture
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    )
                 }
             }
 
@@ -591,7 +733,7 @@ private fun LiquidHazNavbar(
             Row(modifier = Modifier.fillMaxSize()) {
                 tabs.forEachIndexed { index, tab ->
                     val isSelected = index == selectedIndex
-                    val iconScale = if (isSelected) 1f + 0.16f * lift else 1f
+                    val iconScale = if (isSelected) 1f + 0.16f * lift.value else 1f
                     Column(
                         modifier = Modifier
                             .weight(1f)
