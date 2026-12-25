@@ -18,26 +18,14 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Captures the content container View (which does NOT contain the navbar overlay)
- * into a shared half-resolution horizontal strip bitmap around the navbar.
- * Because the navbar lives in a sibling overlay view, there is zero feedback loop
- * and scrolling cards behind the bar refract live in real time.
+ * Holds a reference to the sibling content container View (which does NOT
+ * contain the navbar overlay) and notifies registered [LiquidHazGlassView]
+ * instances to redraw on every frame so they record the live GPU content
+ * directly into their hardware [RenderNode].
  */
-class LiveBackdropCapture(private val sourceView: View) : ViewTreeObserver.OnPreDrawListener {
-    @Volatile
-    var bitmap: Bitmap? = null
-        private set
-
-    @Volatile
-    var stripTopPx: Int = 0
-        private set
-
-    private var scratchBmp: Bitmap? = null
-    private var scratchCanvas: Canvas? = null
-    private var lastHash = 0
+class LiveBackdropCapture(val sourceView: View) : ViewTreeObserver.OnPreDrawListener {
     private val listeners = mutableListOf<View>()
     private var attached = false
-    private var stripHeightPx = 0
 
     fun registerListener(view: View) {
         if (!listeners.contains(view)) listeners.add(view)
@@ -58,87 +46,16 @@ class LiveBackdropCapture(private val sourceView: View) : ViewTreeObserver.OnPre
     }
 
     fun invalidate() {
-        lastHash = 0
-        captureNow()
+        for (i in listeners.indices) {
+            listeners[i].postInvalidateOnAnimation()
+        }
     }
 
     override fun onPreDraw(): Boolean {
-        captureNow()
+        for (i in listeners.indices) {
+            listeners[i].postInvalidateOnAnimation()
+        }
         return true
-    }
-
-    private fun captureNow() {
-        val w = sourceView.width
-        val h = sourceView.height
-        if (w <= 0 || h <= 0) return
-
-        val density = sourceView.resources.displayMetrics.density
-        val targetStripH = min(h, (STRIP_HEIGHT_DP * density).toInt())
-        val top = max(0, h - targetStripH)
-        val bw = max(1, w / CAPTURE_SCALE)
-        val bh = max(1, targetStripH / CAPTURE_SCALE)
-
-        var sBmp = scratchBmp
-        if (sBmp == null || sBmp.isRecycled || sBmp.width != bw || sBmp.height != bh || stripHeightPx != targetStripH) {
-            sBmp?.recycle()
-            sBmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
-            scratchBmp = sBmp
-            scratchCanvas = Canvas(sBmp)
-            stripHeightPx = targetStripH
-            lastHash = 0
-        }
-
-        val c = scratchCanvas ?: return
-        sBmp.eraseColor(Color.TRANSPARENT)
-        c.save()
-        val s = 1f / CAPTURE_SCALE
-        c.scale(s, s)
-        c.translate(0f, -top.toFloat())
-        c.clipRect(0f, top.toFloat(), w.toFloat(), (top + targetStripH).toFloat())
-        val drewOk = try {
-            sourceView.draw(c)
-            true
-        } catch (_: Throwable) {
-            false
-        } finally {
-            c.restore()
-        }
-        if (!drewOk) return
-
-        // Validate that the captured frame is non-empty (at least one opaque/visible pixel)
-        // and compute a cheap 6x4 hash so static frames do not spam invalidates.
-        var hash = 1
-        var visibleSamples = 0
-        val cols = 6
-        val rows = 4
-        for (r in 0 until rows) {
-            val y = (bh - 1) * r / (rows - 1)
-            for (col in 0 until cols) {
-                val x = (bw - 1) * col / (cols - 1)
-                val px = sBmp.getPixel(x, y)
-                if ((px ushr 24) > 8) visibleSamples++
-                hash = hash * 31 + px
-            }
-        }
-        // Ignore blank/transparent frames (e.g. during bg switch or Compose RenderNode swap).
-        if (visibleSamples == 0) return
-
-        if (hash != lastHash) {
-            lastHash = hash
-            // Swap scratch into published bitmap so the RenderThread never sees a mid-write bitmap.
-            val prev = bitmap
-            bitmap = sBmp
-            stripTopPx = top
-            scratchBmp = prev
-            scratchCanvas = if (prev != null && !prev.isRecycled && prev.width == bw && prev.height == bh) {
-                Canvas(prev)
-            } else {
-                null
-            }
-            for (i in listeners.indices) {
-                listeners[i].postInvalidateOnAnimation()
-            }
-        }
     }
 
     fun dispose() {
@@ -147,16 +64,6 @@ class LiveBackdropCapture(private val sourceView: View) : ViewTreeObserver.OnPre
         }
         attached = false
         listeners.clear()
-        bitmap?.recycle()
-        bitmap = null
-        scratchBmp?.recycle()
-        scratchBmp = null
-        scratchCanvas = null
-    }
-
-    companion object {
-        const val CAPTURE_SCALE = 2
-        const val STRIP_HEIGHT_DP = 180f
     }
 }
 
@@ -238,12 +145,12 @@ class LiquidHazGlassView(
         if (w <= 0 || h <= 0) return
 
         val cap = capture
-        val bmp = cap?.bitmap
-        val originY = cap?.stripTopPx ?: 0
+        val srcView = cap?.sourceView
         val node = effectNode
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            bmp != null && !bmp.isRecycled && node != null && canvas.isHardwareAccelerated
+            srcView != null && srcView.width > 0 && srcView.height > 0 &&
+            node != null && canvas.isHardwareAccelerated
         ) {
             val activeShader = shader ?: try {
                 RuntimeShader(GLASS_SHADER_AGSL).also { shader = it }
@@ -252,36 +159,19 @@ class LiquidHazGlassView(
             }
             if (activeShader != null) {
                 getLocationOnScreen(loc)
-                val scale = LiveBackdropCapture.CAPTURE_SCALE.toFloat()
-                val rawL = loc[0] / scale
-                val rawT = (loc[1] - originY) / scale
-                val rawR = (loc[0] + w) / scale
-                val rawB = (loc[1] + h - originY) / scale
-                val rawW = rawR - rawL
-                val rawH = rawB - rawT
-
-                val clL = rawL.coerceIn(0f, bmp.width.toFloat())
-                val clT = rawT.coerceIn(0f, bmp.height.toFloat())
-                val clR = rawR.coerceIn(0f, bmp.width.toFloat())
-                val clB = rawB.coerceIn(0f, bmp.height.toFloat())
+                val vx = loc[0]
+                val vy = loc[1]
+                srcView.getLocationOnScreen(loc)
+                val dx = (loc[0] - vx).toFloat()
+                val dy = (loc[1] - vy).toFloat()
 
                 node.setPosition(0, 0, w, h)
                 val rec = node.beginRecording()
-                if (rawW > 0f && rawH > 0f && clR > clL && clB > clT) {
-                    srcRect.set(
-                        clL.toInt().coerceIn(0, bmp.width),
-                        clT.toInt().coerceIn(0, bmp.height),
-                        ceil(clR).toInt().coerceIn(0, bmp.width),
-                        ceil(clB).toInt().coerceIn(0, bmp.height),
-                    )
-                    dstRect.set(
-                        ((clL - rawL) * w / rawW).toInt(),
-                        ((clT - rawT) * h / rawH).toInt(),
-                        ((clR - rawL) * w / rawW).toInt(),
-                        ((clB - rawT) * h / rawH).toInt(),
-                    )
-                    rec.drawBitmap(bmp, srcRect, dstRect, null)
-                }
+                rec.save()
+                rec.translate(dx, dy)
+                rec.clipRect(-dx, -dy, w - dx, h - dy)
+                srcView.draw(rec)
+                rec.restore()
                 node.endRecording()
 
                 if (effectDirty || cachedEffect == null || w != lastW || h != lastH) {
