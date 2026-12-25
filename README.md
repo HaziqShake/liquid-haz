@@ -42,3 +42,15 @@ An iOS 26–inspired Liquid Glass floating pill tab bar built in **Expo SDK 54 /
 
 - [`.github/workflows/android-apk.yml`](.github/workflows/android-apk.yml) — Runs `npm ci`, `npx expo prebuild --platform android --clean`, restores the release keystore from GitHub Secrets, builds `arm64-v8a` release APK, verifies `REQUEST_INSTALL_PACKAGES`, `appupdater.fileprovider`, and the signing fingerprint via `aapt2`/`apksigner`, and publishes a `build-<versionCode>` release with `.sha256`.
 - [`.github/workflows/screenshot.yml`](.github/workflows/screenshot.yml) — Manual `x86_64` emulator smoke-test workflow.
+
+## npm package
+
+The reusable Expo component lives in [packages/liquid-haz](packages/liquid-haz/README.md) and is published as `liquid-haz`.
+
+## Kotlin Compose app
+
+[kotlin-app/](kotlin-app/) contains the standalone native Kotlin Compose implementation, including its own AGSL glass view, backdrop capture, settings, updater, and CI workflow.
+
+## Agent skill
+
+[skills/liquid-glass/SKILL.md](skills/liquid-glass/SKILL.md) records the current liquid glass architecture, optics, motion, tuning rules, dead ends, verification matrix, and porting boundaries for future agents working on this repo.
