@@ -114,22 +114,32 @@ function parseBuildNumber(tag: string): number | null {
 export async function fetchLatestRelease(channel: UpdateChannel = 'stable'): Promise<ReleaseInfo | null> {
   try {
     const res = await fetch(
-      `https://api.github.com/repos/${UPDATE_REPO}/releases?per_page=20`,
+      `https://api.github.com/repos/${UPDATE_REPO}/releases?per_page=50`,
       { headers: { Accept: 'application/vnd.github+json' } },
     );
     if (!res.ok) return null;
     const list: unknown = await res.json();
     if (!Array.isArray(list)) return null;
 
-    const release = (list as ReleaseDto[]).find((r) => {
+    // Filter to RN `build-<N>` releases only (ignoring `kotlin-build-<N>` tags in the same repo)
+    // and pick the highest numeric build number.
+    let release: ReleaseDto | null = null;
+    let buildNumber: number | null = null;
+    for (const r of list as ReleaseDto[]) {
       const tag = typeof r.tag_name === 'string' ? r.tag_name : '';
-      return isReleaseInUpdateChannel(channel, Boolean(r.draft), Boolean(r.prerelease), tag);
-    });
-    if (!release) return null;
+      if (!isReleaseInUpdateChannel(channel, Boolean(r.draft), Boolean(r.prerelease), tag)) {
+        continue;
+      }
+      const n = parseBuildNumber(tag);
+      if (n === null) continue;
+      if (buildNumber === null || n > buildNumber) {
+        buildNumber = n;
+        release = r;
+      }
+    }
+    if (!release || buildNumber === null) return null;
 
     const tag = typeof release.tag_name === 'string' ? release.tag_name : '';
-    const buildNumber = parseBuildNumber(tag);
-    if (buildNumber === null) return null;
 
     const assets: ReleaseAsset[] = Array.isArray(release.assets) ? release.assets : [];
     const apk = chooseBestApkAsset(assets, getSupportedAbis());
