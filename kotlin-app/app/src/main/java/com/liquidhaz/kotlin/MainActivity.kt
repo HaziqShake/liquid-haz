@@ -754,10 +754,10 @@ private fun LiquidHazNavbar(
                         modifier = Modifier
                             .fillMaxSize()
                             .clip(CircleShape)
-                            .background(if (settings.isDark) Color(0xFF2E2E34) else Color.White)
+                            .background(if (settings.isDark) Color(0x29FFFFFF) else Color(0x7AFFFFFF))
                             .border(
                                 1.dp,
-                                if (settings.isDark) Color(0x38FFFFFF) else Color(0x24000000),
+                                if (settings.isDark) Color(0x4DFFFFFF) else Color(0x29000000),
                                 CircleShape,
                             ),
                     )

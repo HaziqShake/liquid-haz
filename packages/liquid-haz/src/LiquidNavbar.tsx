@@ -858,8 +858,8 @@ export function LiquidNavbar({
   const fallbackFill = dark ? 'rgba(28,28,32,0.34)' : 'rgba(245,245,250,0.62)';
   const liteBarBg = dark ? '#1C1C20' : '#F4F4F7';
   const liteBarBorder = dark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.10)';
-  const liteLensBg = dark ? '#2E2E34' : '#FFFFFF';
-  const liteLensBorder = dark ? 'rgba(255,255,255,0.22)' : 'rgba(0,0,0,0.14)';
+  const liteLensBg = dark ? 'rgba(255,255,255,0.16)' : 'rgba(255,255,255,0.48)';
+  const liteLensBorder = dark ? 'rgba(255,255,255,0.30)' : 'rgba(0,0,0,0.16)';
   const lensShadowColor = dark ? 'rgba(0,0,0,0.28)' : 'rgba(0,0,0,0.12)';
   const shadowOpacity = dark ? 0.28 : 0.14;
   const blurRadiusDp = settings.barBlur * 0.06;
