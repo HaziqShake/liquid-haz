@@ -15,7 +15,8 @@ Use this skill to work on `liquid-haz` without reviving the failed designs that 
 - Android renders the custom floating pill and lifted lens.
 - iOS redirects to Apple's native `UITabBarController` through React Navigation native bottom tabs.
 - The published Expo package source lives in `packages/liquid-haz`. The current demo also contains `src/components/LiquidNavbar.tsx` and `modules/liquid-glass-refraction/`, so check which copy a change targets and do not let the copies drift silently.
-- A standalone Kotlin Compose app now lives in `kotlin-app/`. Kotlin Build 5 is its current recorded baseline, with RN-matched edge light, touch glow, veil, and AGSL optics.
+- A standalone Kotlin Compose app now lives in `kotlin-app/`. Kotlin Build 6 (`kotlin-build-6`, `versionCode = 6`, `1.0.5`) is its current recorded baseline, with RN-matched edge light, touch glow, veil, AGSL optics, lens-clipped `1.16x` icon magnification, and deferred screen switching on release.
+- A reusable Kotlin/Compose Android library module lives in `packages/liquid-haz-kotlin/` (Gradle `.aar` configured for JitPack and `maven-publish`).
 - The package is GPL-3.0-only. Preserve `LICENSE` and `NOTICE` attribution for the adapted displacement model.
 
 ## Source map
@@ -33,15 +34,17 @@ Read the relevant files before changing behaviour:
 - `packages/liquid-haz/android/src/main/java/expo/modules/liquidglassrefraction/SharedBackdrop.kt`: shared backdrop strip capture and invalidation.
 - `packages/liquid-haz/android/src/main/java/expo/modules/liquidglassrefraction/LiquidGlassRefractionModule.kt`: Expo native-view registration and props.
 - `packages/liquid-haz/README.md`: public installation and API documentation.
+- `packages/liquid-haz-kotlin/`: reusable Android/Kotlin Compose library module (`.aar`), JitPack config, Maven publishing setup, and documentation.
 - `README.md`: demo architecture, current feature summary, updater, and CI.
 - `src/screens/DemoScreen.tsx`: demo integration, backgrounds, scroll shrink wiring, and settings overlay.
 - `src/data/backgrounds.ts`: visual test environments.
 - `modules/app-updater/`, `src/updates/`, and `plugins/withReleaseSigning.js`: demo-only updater and signing. These are not part of the npm package.
 - `src/components/LiquidNavbar.tsx`, `src/settings/settings.ts`, and `modules/liquid-glass-refraction/`: demo-side copies currently present on main. Compare them with `packages/liquid-haz` before assuming a fix reached the package.
-- `kotlin-app/app/src/main/java/com/liquidhaz/kotlin/MainActivity.kt`: native Compose navbar, gestures, settings UI, edge light, touch glow, and scroll shrink.
+- `kotlin-app/app/src/main/java/com/liquidhaz/kotlin/MainActivity.kt`: native Compose navbar, gestures, settings UI, edge light, touch glow, lens-clipped `1.16x` icon magnification, release-only screen switching, and scroll shrink.
 - `kotlin-app/app/src/main/java/com/liquidhaz/kotlin/LiquidHazGlassView.kt`: native AGSL glass view recording the sibling content view into a hardware RenderNode.
 - `kotlin-app/app/src/main/java/com/liquidhaz/kotlin/LiquidHazSettings.kt`: native settings model.
 - `.github/workflows/kotlin-apk.yml`: native Kotlin app CI.
+- `.github/workflows/kotlin-library.yml`: reusable Kotlin Android library (`.aar`) CI.
 
 ## Mental model
 
@@ -69,7 +72,7 @@ Preserve these unless Haziq explicitly changes the design:
 - Quick taps never zoom.
 - No corner squish at either end of the bar.
 - No overstretch spike from a touch or tap. Deformation belongs to actual drag movement and measured hold behaviour.
-- The active state changes only when the droplet or lens has effectively reached the tab, subject to the current hover and deferred-activation rules.
+- The active state changes only when the droplet or lens has effectively reached the tab (React Native hover threshold `0.28`) or on lens release (Kotlin Build 6 and `packages/liquid-haz-kotlin`).
 - Rebuild a criticised subsystem from scratch instead of patching the wrong implementation.
 - Treat Haziq's first instruction as the spec. Deliver the requested scope before adding extras.
 
@@ -208,7 +211,7 @@ Do not reintroduce a second strip, a synthetic pill capture, CPU Gaussian blur, 
 - Icons stay on the intended centreline. Do not solve label weight by raising icons.
 - Labels collapse through `labelFraction`; icon position must remain stable through expanded and shrunk states.
 - Bottom placement uses safe-area inset plus `16dp`.
-- `EdgeLight` must use aspect-correct capsule geometry.
+- `EdgeLight` must use aspect-correct capsule geometry (SVG in React Native, Compose `Canvas` `drawRoundRect` hairline plus dual opposite-corner `Brush.radialGradient` strokes in Kotlin).
 - Corner highlights use radial gradients centred on the outline corner points.
 - Never draw the edge light as a diagonal linear gradient. That produced a V-shaped highlight instead of corner-fading rim light.
 - Never stretch a circular gradient into an ellipse and call it capsule edge light.
@@ -217,15 +220,15 @@ Layer order matters. Background, bar glass, platter, unselected content, lens gl
 
 ## Motion and gestures
 
-- Gestures use `Gesture.Exclusive(pan, tap)`.
+- Gestures use `Gesture.Exclusive(pan, tap)` in React Native and `awaitEachGesture` in Kotlin Compose.
 - `HOLD_DELAY_MS` is `150`.
 - A drag skips the hold delay once real movement begins.
 - Quick taps never zoom.
-- `dragActive` becomes true only after `movedDistance` reaches `4dp`.
+- `dragActive` becomes true only after `movedDistance` reaches `4dp` in React Native (`movedDistance >= 4`) or `12px` in Kotlin (`maxMoved >= 12f`).
 - Touch-down and tap must not trigger drag deformation.
 - Release selects the tab nearest the finger.
-- Hover threshold is `0.28` of the relevant slot distance.
-- Activation is deferred until the droplet effectively reaches the hovered tab.
+- In React Native, `HOVER_THRESHOLD` is `0.28` of a slot and triggers selection via `useAnimatedReaction` when dragging near a tab.
+- In Kotlin Build 6 and `packages/liquid-haz-kotlin`, screen switching defaults to release-only (`activateOnHover = false`) so scrubbing the lens does not rebuild/remount screens mid-drag and consume extra memory.
 - Whole-bar press growth is `14.58dp`.
 - Press brightening is `11 / 255`.
 - Touch glow diameter is `93dp`.
@@ -252,7 +255,7 @@ Deformation rules:
 - Continuous drag deformation comes from spring lag: finger position minus droplet position.
 - Deformation is proportional to real drag speed.
 - Slow drags stay near `1.08x` wide.
-- Fast whips can reach about `1.42x` wide and `0.71x` tall.
+- In React Native (`DRAG_LAG_STRETCH_X = 0.62`, `DRAG_LAG_SQUASH_Y = 0.42`), fast whips can reach about `1.42x` wide and `0.71x` tall. In Kotlin, the lag coefficients are `0.55` and `-0.38`.
 - A sudden stop creates a natural momentum bulge.
 - There is no corner squish at bar ends.
 - Hold stretch is gentle: about `4.5%` and `5.2%` on smooth sine easing.
@@ -374,7 +377,10 @@ A pure bare React Native port would require:
 
 ### Kotlin and Jetpack Compose
 
-The npm package is not a Kotlin library, but the repo now contains a standalone native Kotlin Compose app in `kotlin-app/`.
+The npm package is not a Kotlin library, but the repo contains both:
+
+- `kotlin-app/`: standalone native Kotlin Compose demo app with its own updater and CI workflow.
+- `packages/liquid-haz-kotlin/`: reusable Android/Kotlin Compose library module (`.aar`) configured for JitPack (`jitpack.yml`) and `maven-publish` (`io.github.haziqshake.liquidhaz`).
 
 Current native baseline:
 
@@ -382,13 +388,11 @@ Current native baseline:
 - Kotlin Build 3 used double-buffered backdrop capture to fix black frames.
 - Kotlin Build 4 moved to direct GPU RenderNode recording of the sibling `contentView`.
 - Kotlin Build 5 matched the React Native edge light, touch glow, veil, and full AGSL optics.
+- Kotlin Build 6 added dual-layer lens-clipped `1.16x` icon magnification (counter-scaled against squash and stretch) and deferred screen switching on lens release.
 - `LiquidHazGlassView` records sibling content directly into its hardware RenderNode on Android API 33 or newer.
-- `MainActivity.kt` owns the Compose navbar, gestures, settings, edge light, touch glow, and scroll behaviour.
-- The native app has its own updater and CI workflow.
+- `MainActivity.kt` in `kotlin-app/` owns the demo UI, settings overlay, backgrounds, and updater; `packages/liquid-haz-kotlin/` exposes `LiquidHazSettings`, `LiveBackdropCapture`, `LiquidHazGlassView`, `LiquidHazTab`, `LiquidHazNavbar`, and `LiquidHazTabs`.
 
-This is a standalone app, not yet a reusable Maven library. To make it consumable by other Kotlin apps, extract the glass view, settings, backdrop capture, and Compose tab bar into an Android library module with a stable public API, then publish through Maven Central or JitPack and test it in a separate native app.
-
-Do not claim a published Kotlin library exists until that extraction and consumer test are done.
+`packages/liquid-haz-kotlin/` is configured for JitPack and local/remote Maven publishing, and CI verifies `assembleRelease` and `publishToMavenLocal`. Do not claim it is published on Maven Central or verified in an external consumer app until that test is completed.
 
 ## Demo updater boundary
 
@@ -453,7 +457,7 @@ Build 29 is the baseline. Do not reintroduce Build 16 behaviour because older no
 - Dependency versions were pinned for Expo SDK 54 compatibility.
 - The component, settings, and Android native module were packaged in `packages/liquid-haz`.
 - `liquid-haz@0.1.0` was published under GPL-3.0-only.
-- A standalone Kotlin Compose app was then added and iterated through Kotlin Build 5, ending with direct sibling-content RenderNode recording and RN-matched optics.
+- A standalone Kotlin Compose app was then added and iterated through Kotlin Build 6, ending with direct sibling-content RenderNode recording, RN-matched optics, lens-clipped `1.16x` icon magnification, and release-only screen switching, plus a reusable Android library module in `packages/liquid-haz-kotlin/`.
 
 ### Superseded ideas
 

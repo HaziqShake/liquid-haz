@@ -1,0 +1,9 @@
+liquid-haz
+Copyright (C) 2026 Haziq Mohd Hanif Shaikh
+
+The Android bar displacement model is adapted from Anivio's
+GlassBarShader.kt and react-native-liquid-glassmorphism, both GPL-3.0.
+Anivio: https://github.com/mdtahseen7/Anivio
+
+This package is distributed under the GNU General Public License v3.0 only.
+See LICENSE for the full text.
