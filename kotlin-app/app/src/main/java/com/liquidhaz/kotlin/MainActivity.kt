@@ -413,7 +413,7 @@ private fun LiquidHazNavbar(
         label = "dragActive",
     )
 
-    val barHeightDp = settings.shrunkHeightDp + (settings.barHeightDp - settings.shrunkHeightDp) * labelFraction
+    val barHeightDp = (settings.shrunkHeightDp + (settings.barHeightDp - settings.shrunkHeightDp) * labelFraction).dp
     val iconActive = if (settings.isDark) Color.White else Color(0xFF111111)
     val iconInactive = if (settings.isDark) Color(0xADFFFFFF) else Color(0x94000000)
 
